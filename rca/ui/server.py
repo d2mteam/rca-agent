@@ -13,9 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from rca import systems
-from rca.cases import CST, load_cases
-from rca.scoring import load_predictions, score_case, write_predictions
+from rca.openrca import systems
+from rca.openrca.cases import CST, load_cases
+from rca.openrca.scoring import load_predictions, score_case, write_predictions
 from rca.ui import settings as cfg
 from rca.ui import profiles
 from rca.ui.agents import Run, case_task, instructions, profile_path

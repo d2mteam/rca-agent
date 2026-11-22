@@ -21,9 +21,9 @@ from datetime import datetime
 
 import duckdb
 
-from rca import systems
-from rca.cases import CST, Case
-from rca.scoring import TIME_FORMAT, Answer
+from rca.openrca import systems
+from rca.openrca.cases import CST, Case
+from rca.openrca.scoring import TIME_FORMAT, Answer
 
 THRESHOLD = 3.0
 

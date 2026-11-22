@@ -73,7 +73,7 @@ def rca_calls(command: str) -> list[dict]:
 
 
 def parse_hypotheses(text: str) -> list[dict]:
-    """Hypotheses as `tool hypothesis` prints them (rca.hypotheses.describe)."""
+    """Hypotheses as `tool hypothesis` prints them (rca.openrca.hypotheses.describe)."""
     found, current = [], None
     for line in (text or "").splitlines():
         m = HYPOTHESIS.match(line.strip())

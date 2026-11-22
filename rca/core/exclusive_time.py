@@ -29,7 +29,7 @@ from dataclasses import dataclass
 import duckdb
 import numpy as np
 
-from rca.cases import Case
+from rca.core.store import Window
 
 THRESHOLD = 3.0
 MIN_REFERENCE_MINUTES = 10
@@ -62,35 +62,35 @@ class Change:
     end: int
 
 
-def changes(con: duckdb.DuckDBPyConnection, case: Case) -> list[Change]:
+def changes(con: duckdb.DuckDBPyConnection, window: Window) -> list[Change]:
     """Every series whose exclusive time rose 3 or more, strongest first."""
     series: dict[tuple[str, str], list[tuple[int, float]]] = {}
-    for component, kind, minute, value in con.execute(SERIES, [case.start - 3600, case.end]).fetchall():
+    for component, kind, minute, value in con.execute(SERIES, [window.start - 3600, window.end]).fetchall():
         if component is not None:
             series.setdefault((component, kind), []).append((minute, value))
     found = []
     for (component, kind), points in series.items():
-        reference = np.array([v for m, v in points if m < case.start])
-        window = [(m, v) for m, v in points if m >= case.start]
-        if len(reference) < MIN_REFERENCE_MINUTES or not window:
+        reference = np.array([v for m, v in points if m < window.start])
+        inside = [(m, v) for m, v in points if m >= window.start]
+        if len(reference) < MIN_REFERENCE_MINUTES or not inside:
             continue
         centre = float(np.median(reference))
         iqr = max(float(np.percentile(reference, 75) - np.percentile(reference, 25)), RESOLUTION_MS)
-        scores = [(v - centre) / iqr for _, v in window]
+        scores = [(v - centre) / iqr for _, v in inside]
         peak = int(np.argmax(scores))
         if scores[peak] < THRESHOLD:
             continue
         first = last = peak
-        while first > 0 and scores[first - 1] >= THRESHOLD and window[first][0] - window[first - 1][0] == 60:
+        while first > 0 and scores[first - 1] >= THRESHOLD and inside[first][0] - inside[first - 1][0] == 60:
             first -= 1
-        while last + 1 < len(window) and scores[last + 1] >= THRESHOLD and window[last + 1][0] - window[last][0] == 60:
+        while last + 1 < len(inside) and scores[last + 1] >= THRESHOLD and inside[last + 1][0] - inside[last][0] == 60:
             last += 1
-        found.append(Change(component, kind, centre, window[peak][1], scores[peak], window[first][0], window[last][0]))
+        found.append(Change(component, kind, centre, inside[peak][1], scores[peak], inside[first][0], inside[last][0]))
     return sorted(found, key=lambda c: c.score, reverse=True)
 
 
-def rank_components(con: duckdb.DuckDBPyConnection, case: Case) -> list[tuple[str, float]]:
+def rank_components(con: duckdb.DuckDBPyConnection, window: Window) -> list[tuple[str, float]]:
     best: dict[str, float] = {}
-    for change in changes(con, case):
+    for change in changes(con, window):
         best.setdefault(change.component, change.score)
     return list(best.items())

@@ -1,24 +1,22 @@
-"""BARO (Pham et al., FSE'24) on one OpenRCA case, with the authors' fse-baro package.
+"""BARO (Pham et al., FSE'24) over a time range of a store, with the authors' fse-baro package.
 
 1. Build a one-minute table over the hour before the window plus the window:
    every metric_container series of a candidate component, and for every
    business service its mean response time as `<service>_latency` and its
    failure rate (100 - sr) as `<service>_error`.
 2. Multivariate BOCPD over the latency/error columns finds change points; the
-   first one inside the query window is the root cause time. Without one, the
+   first one inside the range is the root cause time. Without one, the
    window start splits normal from abnormal.
 3. RobustScorer ranks every column by max((x - median) / IQR) after the split.
    This follows the authors' fse-baro package: increases only, and a series
    constant before the split is dropped. The paper (Eq. 3, Algorithm 1) scores
    |x - median| / IQR instead, counting drops too; two_sided=True does that.
-   The top columns of candidate components give the component. BARO ranks
-   metrics and does not name a reason, so the reason is left empty.
+Turning the ranking into an OpenRCA answer is rca.openrca.baselines.baro.
 
-Needs the optional group: `uv run --group baro python -m rca baseline baro`.
+Needs the optional group: `uv run --group baro python -m rca ...`.
 """
 
 from dataclasses import dataclass
-from datetime import datetime
 
 import duckdb
 import numpy as np
@@ -26,9 +24,7 @@ import pandas as pd
 from baro.anomaly_detection import bocpd
 from baro.root_cause_analysis import preprocess
 
-from rca import systems
-from rca.cases import CST, Case
-from rca.scoring import TIME_FORMAT, Answer
+from rca.core.store import Window
 
 
 def minute_table(con: duckdb.DuckDBPyConnection, start: int, end: int,
@@ -61,17 +57,17 @@ class Ranked:
     centre: float
 
 
-def rank_series(con: duckdb.DuckDBPyConnection, case: Case, two_sided: bool = False) -> tuple[int, list[Ranked]]:
+def rank_series(con: duckdb.DuckDBPyConnection, window: Window, two_sided: bool = False) -> tuple[int, list[Ranked]]:
     """Split time from BOCPD and every column scored as RobustScorer does, highest first.
 
     The score is BARO's max((x - median) / IQR) after the split, with an IQR of 0
     counting as 1; onset is the first row after the split scoring 3 or more.
     """
-    data = minute_table(con, case.start - 3600, case.end)  # every component in the data, not only the answerable ones
-    window_rows = [i for i, t in enumerate(data["time"]) if t >= case.start]
+    data = minute_table(con, window.start - 3600, window.end)  # every component in the data, not only the answerable ones
+    window_rows = [i for i, t in enumerate(data["time"]) if t >= window.start]
     # bocpd reports a change first seen in row i as i + 1, and always reports len(data).
     changed_rows = [i - 1 for i in bocpd(data) if i < len(data)]
-    change_points = [i for i in changed_rows if data["time"].iloc[i] >= case.start]
+    change_points = [i for i in changed_rows if data["time"].iloc[i] >= window.start]
     split = change_points[0] if change_points else window_rows[0]
     split_time = int(data["time"].iloc[split])
 
@@ -87,17 +83,3 @@ def rank_series(con: duckdb.DuckDBPyConnection, case: Case, two_sided: bool = Fa
         onset = next((i for i, s in enumerate(scores) if s >= 3), peak)
         ranked.append(Ranked(column, float(scores[peak]), int(times[onset]), float(b[peak]), centre))
     return split_time, sorted(ranked, key=lambda r: r.score, reverse=True)
-
-
-def answer(con: duckdb.DuckDBPyConnection, case: Case) -> list[Answer]:
-    split_time, ranked = rank_series(con, case)
-    candidates = systems.get(case.system).components
-    chosen: list[str] = []
-    for r in ranked:
-        component = r.column.partition("|")[0]  # business columns (<service>_latency) name no component
-        if component in candidates and component not in chosen:
-            chosen.append(component)
-        if len(chosen) == len(case.faults):
-            break
-    time = datetime.fromtimestamp(split_time, CST).strftime(TIME_FORMAT)
-    return [Answer(time, component, "") for component in chosen]

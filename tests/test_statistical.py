@@ -1,5 +1,5 @@
-from rca.cases import Case, Fault
-from rca.statistical import Finding, answer
+from rca.openrca.cases import Case, Fault
+from rca.openrca.statistical import Finding, answer
 
 
 def _case(faults: int) -> Case:

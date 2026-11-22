@@ -10,7 +10,7 @@ The log holds no knowledge of the system: what to expect is the agent's own reas
 import json
 from pathlib import Path
 
-from rca import systems
+from rca.openrca import systems
 
 STATUSES = ("open", "supported", "refuted")
 

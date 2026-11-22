@@ -1,5 +1,5 @@
-from rca.cases import Case, Fault
-from rca.scoring import Answer, difficulty, parse_official, score_case
+from rca.openrca.cases import Case, Fault
+from rca.openrca.scoring import Answer, difficulty, parse_official, score_case
 
 # 2021-03-25 00:07:00 and 00:19:00 in China Standard Time.
 MG02 = Fault(1616602020, "MG02", "network latency", "pod")

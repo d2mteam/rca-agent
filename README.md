@@ -348,7 +348,7 @@ Số sự cố theo lý do:
 ### 1.5 Cách chấm điểm
 
 Luật chấm giống script chấm chính thức của OpenRCA (`main/evaluate.py`) và được
-viết lại trong [rca/scoring.py](rca/scoring.py).
+viết lại trong [rca/openrca/scoring.py](rca/openrca/scoring.py).
 
 1. **Một ô cho mỗi trường được hỏi của mỗi sự cố.** Câu bank-036 có 2 sự cố × 3
    trường = 6 ô.
@@ -664,6 +664,24 @@ Bảng `trace` có thêm hai cột mà dữ liệu gốc không có sẵn:
 
 Nhờ bước này, mọi công cụ phía sau chạy được trên cả Bank lẫn Telecom mà không cần
 biết đang làm với hệ nào.
+
+Code được chia làm ba phần, để đổi nguồn dữ liệu (dữ liệu ghi sẵn, app tự chạy, sau
+này là hệ thật) mà không phải sửa công cụ:
+
+| Phần | Thư mục | Làm gì | Biết gì |
+|---|---|---|---|
+| Lõi | [rca/core/](rca/core/) | bốn bảng trên, các công cụ, BARO, MicroRank, onset, exclusive time | chỉ biết kho dữ liệu và khoảng thời gian |
+| Nhận dữ liệu | [rca/ingest/](rca/ingest/) | đưa dữ liệu của từng nguồn về bốn bảng: OpenRCA (Bank, Telecom, Market), OpenTelemetry Demo tự chạy | biết định dạng của nguồn mình |
+| Đề bài và chấm | [rca/openrca/](rca/openrca/) | câu hỏi, danh sách đáp án, bộ chấm, baseline của OpenRCA | biết OpenRCA |
+
+Mỗi kho có một file `store.json` do bước chuẩn bị ghi ra: tên hệ, múi giờ và cách các
+cột riêng của nguồn ứng với bốn bảng (ví dụ cách tính `is_call`). Lõi chỉ đọc file
+này, nên không cần biết dữ liệu đến từ đâu. Có thể chạy công cụ thẳng trên một khoảng
+thời gian, không cần câu hỏi nào:
+
+```bash
+python -m rca inspect --start "2021-03-09 16:00" --end "2021-03-09 16:40" overview
+```
 
 ### 2.3 Khi agent chạy một công cụ
 

@@ -11,8 +11,8 @@ from pathlib import Path
 
 import duckdb
 
-from rca import systems
-from rca.cases import CST
+from rca.openrca import systems
+from rca.openrca.cases import CST
 
 ROOT = Path(__file__).resolve().parents[2]
 

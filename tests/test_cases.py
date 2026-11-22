@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from rca.cases import CST, Fault, load_cases, parse_scoring_points, parse_window
+from rca.openrca.cases import CST, Fault, load_cases, parse_scoring_points, parse_window
 
 
 def _ts(text: str) -> int:

@@ -1,7 +1,8 @@
 import duckdb
 
-from rca import onset, telemetry
-from rca.cases import Case
+from rca.core import onset
+from rca.core.store import Window
+from rca.ingest.openrca import VIEWS
 
 START = 1_615_266_000
 NOISE = [10, 11, 10, 12, 11, 10, 11, 12, 10, 11]
@@ -42,11 +43,10 @@ def test_baseline_sitting_on_zero_uses_percentile_levels():
 def test_callers_are_found_transitively_with_their_distance():
     con = duckdb.connect()
     con.execute("CREATE TABLE raw (ts DOUBLE, cmdb_id VARCHAR, parent_id VARCHAR, span_id VARCHAR, trace_id VARCHAR, duration BIGINT)")
-    con.execute(f"CREATE VIEW trace AS SELECT {telemetry.VIEW_COLUMNS['Bank']['trace']} FROM raw")
+    con.execute(f"CREATE VIEW trace AS SELECT {VIEWS['Bank']['trace']} FROM raw")
     con.executemany("INSERT INTO raw VALUES (?, ?, ?, ?, ?, ?)", [
         (START + 5, "IG01", "r", "r", "t", 30),
         (START + 5, "Tomcat01", "r", "s1", "t", 20),
         (START + 5, "MG01", "s1", "s2", "t", 10),
     ])
-    case = Case("bank-x", "task_1", "", frozenset({"time"}), START, START + 1800, ())
-    assert onset.callers(con, case, "MG01") == {"Tomcat01": 1, "IG01": 2}
+    assert onset.callers(con, Window(START, START + 1800), "MG01") == {"Tomcat01": 1, "IG01": 2}

@@ -3,8 +3,8 @@
 from collections import defaultdict
 from datetime import datetime
 
-from rca.cases import CST
-from rca.scoring import FIELDS, TIME_FORMAT, CaseScore, difficulty
+from rca.openrca.cases import CST
+from rca.openrca.scoring import FIELDS, TIME_FORMAT, CaseScore, difficulty
 
 LEVELS = ("easy", "middle", "hard")
 

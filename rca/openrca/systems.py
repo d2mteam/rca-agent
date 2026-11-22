@@ -1,9 +1,14 @@
-"""The OpenRCA systems this package can investigate: answer space and normal day of each."""
+"""The systems OpenRCA scores: answer space, case-id prefix and normal day of each.
+
+This is benchmark knowledge, not data: the core tools never see the answer space. Where a system's dataset and
+store live is the ingest adapter's to say (rca.ingest.DIRECTORIES).
+"""
 
 from dataclasses import dataclass
 from datetime import date
 
-from rca import bank, market, oteldemo, telecom
+from rca import ingest
+from rca.openrca import bank, market, oteldemo, telecom
 
 
 @dataclass(frozen=True)
@@ -12,12 +17,12 @@ class System:
     components: tuple[str, ...]
     reasons: tuple[str, ...]
     normal_day: date | None  # a day without queries, the fallback reference; None if there is none
-    directory: str = ""  # under data/openrca/ and data/parquet/; default: the name
     prefix: str = ""  # of its case ids, e.g. bank-001; default: the name in lower case
 
     @property
     def path(self) -> str:
-        return self.directory or self.name
+        """The system's directory under data/openrca/ (queries, records, CSV) and data/parquet/ (store)."""
+        return ingest.DIRECTORIES[self.name]
 
     @property
     def case_prefix(self) -> str:
@@ -34,9 +39,9 @@ SYSTEMS = {
     "Bank": System("Bank", bank.COMPONENTS, bank.REASONS, date(2021, 3, 5)),
     "Telecom": System("Telecom", telecom.COMPONENTS, telecom.REASONS, None),
     # Market's two service groups were collected separately, each with its own queries.
-    "Market1": System("Market1", market.COMPONENTS, market.REASONS, None, "Market/cloudbed-1", "market1"),
-    "Market2": System("Market2", market.COMPONENTS, market.REASONS, None, "Market/cloudbed-2", "market2"),
-    # Self-run OpenTelemetry Demo, faults injected through flagd; converted to this layout by a script.
+    "Market1": System("Market1", market.COMPONENTS, market.REASONS, None, "market1"),
+    "Market2": System("Market2", market.COMPONENTS, market.REASONS, None, "market2"),
+    # Self-run OpenTelemetry Demo, faults injected through flagd (rca.ingest.oteldemo, rca.openrca.oteldemo).
     "OtelDemo": System("OtelDemo", oteldemo.COMPONENTS, oteldemo.REASONS, None),
 }
 

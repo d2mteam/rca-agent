@@ -1,16 +1,27 @@
-"""Command line: prepare data, list cases, write baseline answers, investigate a case, score."""
+"""Command line.
+
+  prepare            ingest: a system's source data -> its store (rca.ingest)
+  inspect            core: a tool over a time range of a system's store, no case involved (rca.core)
+  cases, baseline, score, tool, ui
+                     OpenRCA: list its cases, write baseline answers, score, run the tools and the answer protocol on
+                     one case (rca.openrca), and the web UI
+"""
 
 import argparse
 import json
 import re
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from rca import baselines, hypotheses, report, statistical, systems, tools
-from rca.cases import CST, Case, load_cases
-from rca.scoring import load_predictions, score_case, write_predictions
-from rca.telemetry import connect, prepare_day, window_counts
+from rca import ingest
+from rca.core import store, tools
+from rca.core.store import Window, window_counts
+from rca.ingest.csv_days import prepare_day
+from rca.openrca import baselines, hypotheses, report, statistical, systems
+from rca.openrca import tools as protocol
+from rca.openrca.cases import CST, Case, load_cases
+from rca.openrca.scoring import load_predictions, score_case, write_predictions
 
 # Bank days whose queries form the evaluation set; 2021_03_05 has no query and serves as the normal-day
 # baseline. Other systems default to every day.
@@ -32,17 +43,20 @@ def _load_cases(args: argparse.Namespace, system: str):
     return load_cases(args.data / "openrca" / s.path, system=s.name, prefix=s.case_prefix)
 
 
+def _store(args: argparse.Namespace, system: str | None = None) -> store.Store:
+    return store.open_store(store.find(args.data / "parquet", system or args.system))
+
+
 def _connect(args: argparse.Namespace, system: str | None = None):
-    system = system or args.system
-    return connect(args.data / "parquet" / systems.get(system).path, system=system)
+    return _store(args, system).con
 
 
 def cmd_prepare(args: argparse.Namespace) -> None:
-    path = systems.get(args.system).path
+    layout, path = ingest.layout(args.system), ingest.DIRECTORIES[args.system]
     telemetry_dir = args.data / "openrca" / path / "telemetry"
     days = args.days or sorted(p.name for p in telemetry_dir.iterdir() if p.is_dir())
     for day in days:
-        counts = prepare_day(telemetry_dir, args.data / "parquet" / path, day, system=args.system)
+        counts = prepare_day(telemetry_dir, args.data / "parquet" / path, day, args.system, layout)
         print(day, " ".join(f"{name}={n:,}" for name, n in counts.items()), flush=True)
 
 
@@ -73,10 +87,8 @@ def cmd_baseline(args: argparse.Namespace) -> None:
             raise SystemExit("openrca-agent needs --archive path/to/OpenRCA/rca/archive/agent-Bank.csv")
         predictions = baselines.openrca_agent(cases, args.archive)
     elif args.name == "baro":
-        from rca import baro  # optional dependency group "baro"
-
         con = _connect(args)
-        predictions = {c.case_id: baro.answer(con, c) for c in cases}
+        predictions = {c.case_id: baselines.baro(con, c) for c in cases}
     else:
         run_name = f"{args.name}-{args.reference}"
         con = _connect(args)
@@ -136,14 +148,48 @@ def _normal_window(case_id: str, cases, system: str) -> Case | None:
     return Case(case_id, "", "", frozenset(), start, end, (), system)
 
 
-def _clock(text: str) -> int:
-    """'YYYY-MM-DD HH:MM' or 'YYYY-MM-DD HH:MM:SS' in UTC+8, the clock of the data and the questions."""
+def _clock(text: str, tz) -> int:
+    """'YYYY-MM-DD HH:MM' or 'YYYY-MM-DD HH:MM:SS' on the store's clock."""
     for form in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
-            return int(datetime.strptime(text.strip(), form).replace(tzinfo=CST).timestamp())
+            return int(datetime.strptime(text.strip(), form).replace(tzinfo=tz).timestamp())
         except ValueError:
             pass
     raise SystemExit(f"{text!r} is not a time: write YYYY-MM-DD HH:MM")
+
+
+def _range(args: argparse.Namespace, st: store.Store) -> Window:
+    if not (args.start and args.end):
+        raise SystemExit("give both --start and --end")
+    start, end = _clock(args.start, st.tz), _clock(args.end, st.tz)
+    if end <= start:
+        raise SystemExit("--end must be after --start")
+    return Window(start, end)
+
+
+def _run_tool(args: argparse.Namespace, st: store.Store, window: Window) -> None:
+    """One core tool over the window."""
+    if args.tool == "overview":
+        tools.overview(st, window)
+    elif args.tool == "calls":
+        tools.calls(st, window)
+    elif args.tool == "baro":
+        tools.baro_ranking(st, window, args.component, args.top)
+    elif args.tool == "exclusive":
+        tools.exclusive(st, window)
+    elif args.tool == "onset":
+        tools.onsets(st, window, args.component, args.pattern, args.top)
+    elif args.tool == "series":
+        tools.series(st, window, args.component, args.kpi)
+    elif args.tool == "traces":
+        tools.traces(st, window)
+    else:
+        tools.logs(st, window, args.component, args.grep, args.samples)
+
+
+def cmd_inspect(args: argparse.Namespace) -> None:
+    st = _store(args)
+    _run_tool(args, st, _range(args, st))
 
 
 def cmd_tool(args: argparse.Namespace) -> None:
@@ -152,19 +198,11 @@ def cmd_tool(args: argparse.Namespace) -> None:
     case = _normal_window(args.case_id, cases, system) or next((c for c in cases if c.case_id == args.case_id), None)
     if case is None:
         raise SystemExit(f"no case {args.case_id}")
-    if args.start or args.end:
-        # The agent picks the time range it looks at; the case only says which system's data it reads.
-        if not (args.start and args.end):
-            raise SystemExit("give both --start and --end")
-        start, end = _clock(args.start), _clock(args.end)
-        if end <= start:
-            raise SystemExit("--end must be after --start")
-        case = replace(case, start=start, end=end)
     if args.tool == "submit" and not case.faults:
         raise SystemExit(f"{args.case_id} is a normal window; there is nothing to submit")
     if args.tool == "submit":
-        tools.submit(case, args.runs / args.run / "answers", args.time, args.component, args.reason, args.append,
-                     args.protocol)
+        protocol.submit(case, args.runs / args.run / "answers", args.time, args.component, args.reason, args.append,
+                        args.protocol)
         return
     if args.tool == "hypothesis":
         run_dir = args.runs / args.run
@@ -176,25 +214,13 @@ def cmd_tool(args: argparse.Namespace) -> None:
             hypotheses.test(run_dir, case.case_id, args.id, args.status, args.evidence)
         print(hypotheses.describe(hypotheses.load(run_dir, case.case_id)))
         return
-    con = _connect(args, system)
+    st = _store(args, system)
     if args.tool == "question":
-        tools.question(con, case, args.protocol)
-    elif args.tool == "overview":
-        tools.overview(con, case)
-    elif args.tool == "calls":
-        tools.calls(con, case)
-    elif args.tool == "baro":
-        tools.baro_ranking(con, case, args.component, args.top)
-    elif args.tool == "exclusive":
-        tools.exclusive(con, case)
-    elif args.tool == "onset":
-        tools.onsets(con, case, args.component, args.pattern, args.top)
-    elif args.tool == "series":
-        tools.series(con, case, args.component, args.kpi)
-    elif args.tool == "traces":
-        tools.traces(con, case)
-    else:
-        tools.logs(con, case, args.component, args.grep, args.samples)
+        protocol.question(st.con, case, args.protocol)
+        return
+    # The agent may pick the time range it looks at; the case then only says which system's data it reads.
+    window = _range(args, st) if (args.start or args.end) else Window(case.start, case.end)
+    _run_tool(args, st, window)
 
 
 def cmd_ui(args: argparse.Namespace) -> None:
@@ -216,6 +242,31 @@ def cmd_ui(args: argparse.Namespace) -> None:
             print(f"{case_id}: skipped, {e}")
             continue
         print(f"{case_id}: session {meta['id']}")
+
+
+def _add_tools(kinds, case: bool) -> None:
+    """The core tools' subcommands; with `case`, each takes the case id first."""
+    def add(name: str):
+        p = kinds.add_parser(name)
+        if case:
+            p.add_argument("case_id")
+        return p
+    for name in ("overview", "calls", "exclusive", "traces"):
+        add(name)
+    p = add("baro")
+    p.add_argument("--component")
+    p.add_argument("--top", type=int, default=20)
+    p = add("onset")
+    p.add_argument("component")
+    p.add_argument("--pattern", help="only series whose name contains this text")
+    p.add_argument("--top", type=int, default=25)
+    p = add("series")
+    p.add_argument("component")
+    p.add_argument("kpi", help="substring of the KPI name; \"\" lists every KPI")
+    p = add("logs")
+    p.add_argument("component")
+    p.add_argument("--grep", help="only lines containing this text")
+    p.add_argument("--samples", type=int, default=10)
 
 
 def main() -> None:
@@ -250,33 +301,21 @@ def main() -> None:
     score.add_argument("--detail", action="store_true", help="add per-reason and per-case breakdowns")
     score.set_defaults(func=cmd_score)
 
-    tool = sub.add_parser("tool", help="investigation tools for an agent working on one case")
+    inspect = sub.add_parser("inspect", help="a core tool over a time range of the system's store")
+    inspect.set_defaults(func=cmd_inspect)
+    inspect.add_argument("--start", required=True, help="YYYY-MM-DD HH:MM on the store's clock")
+    inspect.add_argument("--end", required=True, help="end of the range")
+    _add_tools(inspect.add_subparsers(dest="tool", required=True), case=False)
+
+    tool = sub.add_parser("tool", help="the tools and the OpenRCA answer protocol for an agent working on one case")
     tool.set_defaults(func=cmd_tool)
     tool.add_argument("--protocol", choices=["hypotheses", "free"], default="hypotheses",
                       help="hypotheses: answers must follow a tested hypothesis; free: no protocol")
     tool.add_argument("--start", help="look at this time range instead of the case window: YYYY-MM-DD HH:MM (UTC+8)")
     tool.add_argument("--end", help="end of that range")
     kinds = tool.add_subparsers(dest="tool", required=True)
-    for name in ("question", "overview", "calls", "exclusive", "traces"):
-        kinds.add_parser(name).add_argument("case_id")
-    p = kinds.add_parser("baro")
-    p.add_argument("case_id")
-    p.add_argument("--component")
-    p.add_argument("--top", type=int, default=20)
-    p = kinds.add_parser("onset")
-    p.add_argument("case_id")
-    p.add_argument("component")
-    p.add_argument("--pattern", help="only series whose name contains this text")
-    p.add_argument("--top", type=int, default=25)
-    p = kinds.add_parser("series")
-    p.add_argument("case_id")
-    p.add_argument("component")
-    p.add_argument("kpi", help="substring of the KPI name; \"\" lists every KPI")
-    p = kinds.add_parser("logs")
-    p.add_argument("case_id")
-    p.add_argument("component")
-    p.add_argument("--grep", help="only lines containing this text")
-    p.add_argument("--samples", type=int, default=10)
+    kinds.add_parser("question").add_argument("case_id")
+    _add_tools(kinds, case=True)
     p = kinds.add_parser("hypothesis")
     p.add_argument("case_id")
     p.add_argument("--run", default="agent-tools")

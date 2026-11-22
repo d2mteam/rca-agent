@@ -88,7 +88,8 @@ def test_the_prompt_is_the_question_and_says_nothing_about_scoring():
 def test_a_case_ends_with_the_answer_restated_for_the_scorer(monkeypatch):
     import types
     import anthropic
-    from rca.ui import agents, answer_format
+    from rca.ui import agents
+    from rca.openrca import answer_format
     from rca.ui import settings as cfg
 
     text = lambda t: types.SimpleNamespace(type="text", text=t)
@@ -119,7 +120,7 @@ def test_a_case_ends_with_the_answer_restated_for_the_scorer(monkeypatch):
 
 
 def test_the_restated_answer_is_checked_for_form_only():
-    from rca.ui import answer_format
+    from rca.openrca import answer_format
 
     request = answer_format.request("Bank")
     assert "Tomcat01" in request and "network packet loss" in request
@@ -135,7 +136,7 @@ def test_the_restated_answer_is_checked_for_form_only():
 
 def test_profile_windows_are_checked_and_written_into_the_instructions():
     import pytest
-    from rca.cases import Case
+    from rca.openrca.cases import Case
     from rca.ui import profiles
 
     cases = [Case("bank-001", "task_1", "", frozenset({"time"}), 1614839400, 1614841200, (), "Bank")]  # 03-04 14:30-15:00

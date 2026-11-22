@@ -42,7 +42,7 @@ from collections import Counter, defaultdict
 import duckdb
 import numpy as np
 
-from rca.cases import Case
+from rca.core.store import Window
 
 D, OMEGA, PHI, NO_SCORE = 0.85, 0.01, 0.5, 1e-4
 ROUNDS = 25
@@ -161,15 +161,15 @@ def partition(reference: list[tuple[float, Trace]], window: list[tuple[float, Tr
     return abnormal, normal
 
 
-def rank_components(con: duckdb.DuckDBPyConnection, case: Case) -> list[tuple[str, float]]:
+def rank_components(con: duckdb.DuckDBPyConnection, window: Window) -> list[tuple[str, float]]:
     # A span without a component (a few hundred a day on Telecom) names no operation and is left out.
     sql = (f"SELECT max(duration), list(span_id), list(parent_id), list({_op()}) FROM trace "
            "WHERE ts >= ? AND ts < ? AND cmdb_id IS NOT NULL GROUP BY trace_id")
     load = lambda start, end: [(latency, (s, p, o)) for latency, s, p, o in con.execute(sql, [start, end]).fetchall()]
-    reference = load(case.start - 3600, case.start)
+    reference = load(window.start - 3600, window.start)
     if not reference:
         return []
-    abnormal, normal = partition(reference, load(case.start, case.end))
+    abnormal, normal = partition(reference, load(window.start, window.end))
     if not abnormal or not normal:
         return []
 

@@ -1,4 +1,14 @@
-from rca.telemetry import connect, prepare_day, window_counts
+"""Ingest adapters: each source's files land in the store's four views, and the store describes itself."""
+
+from pathlib import Path
+
+from rca import ingest
+from rca.core.store import connect, find, open_store, window_counts
+from rca.ingest import csv_days
+
+
+def prepare_day(telemetry_dir: Path, store_dir: Path, day: str, system: str = "Bank") -> dict[str, int]:
+    return csv_days.prepare_day(telemetry_dir, store_dir, day, system, ingest.layout(system))
 
 
 def _day(tmp_path):
@@ -96,7 +106,7 @@ def test_telecom_lands_in_the_same_views(tmp_path):
     counts = prepare_day(_telecom_day(tmp_path), parquet, "2020_05_26", system="Telecom")
     assert counts == {"trace": 5, "metric_container": 4, "metric_app": 1}
 
-    con = connect(parquet, system="Telecom")
+    con = connect(parquet)
     assert window_counts(con, 1590422400, 1590422460) == {"trace": 5, "metric_container": 4, "metric_app": 1}
     assert con.execute("SELECT sr, cnt, mrt, tc FROM metric_app").fetchone() == (95.0, 361, 0.79, "osb_001")
     assert sorted(r[0] for r in con.execute("SELECT DISTINCT cmdb_id FROM metric_container").fetchall()) == [
@@ -107,10 +117,10 @@ def test_telecom_lands_in_the_same_views(tmp_path):
 
 
 def test_telecom_database_call_counts_as_the_databases_network_in(tmp_path):
-    from rca import exclusive_time
+    from rca.core import exclusive_time
 
     prepare_day(_telecom_day(tmp_path), tmp_path / "parquet", "2020_05_26", system="Telecom")
-    con = connect(tmp_path / "parquet", system="Telecom")
+    con = connect(tmp_path / "parquet")
     rows = {(c, k): v for c, k, _, v in con.execute(exclusive_time.SERIES, [1590422400, 1590422460]).fetchall()}
     assert rows == {
         ("os_021", "processing"): 2.0,        # OSB 40 minus its CSF call 38
@@ -151,7 +161,7 @@ def test_market_lands_in_the_same_views(tmp_path):
     counts = prepare_day(_market_day(tmp_path), parquet, "2022_03_20", system="Market1")
     assert counts == {"trace": 3, "log": 2, "metric_container": 4, "metric_app": 1}
 
-    con = connect(parquet, system="Market1")
+    con = connect(parquet)
     assert con.execute("SELECT sr, cnt, mrt, tc FROM metric_app").fetchone() == (99.0, 61, 2.4, "cartservice-grpc")
     # Each metric lands on its pod, node or app; the pod's node and the mesh peer stay in the KPI name.
     assert sorted(con.execute("SELECT cmdb_id, kpi_name FROM metric_container").fetchall()) == [
@@ -166,10 +176,10 @@ def test_market_lands_in_the_same_views(tmp_path):
 
 
 def test_market_call_counts_as_the_callees_network_in(tmp_path):
-    from rca import exclusive_time
+    from rca.core import exclusive_time
 
     prepare_day(_market_day(tmp_path), tmp_path / "parquet", "2022_03_20", system="Market1")
-    con = connect(tmp_path / "parquet", system="Market1")
+    con = connect(tmp_path / "parquet")
     rows = {(c, k): v for c, k, _, v in con.execute(exclusive_time.SERIES, [1647705600, 1647705660]).fetchall()}
     assert rows == {
         ("frontend-0", "processing"): 10.0,      # http 40 minus its rpc call 30
@@ -179,7 +189,7 @@ def test_market_call_counts_as_the_callees_network_in(tmp_path):
 
 
 def test_oteldemo_client_spans_are_calls_and_name_untraced_databases(tmp_path):
-    from rca import exclusive_time
+    from rca.core import exclusive_time
 
     day = tmp_path / "telemetry" / "2026_11_20"
     for sub in ("trace", "log", "metric"):
@@ -197,7 +207,7 @@ def test_oteldemo_client_spans_are_calls_and_name_untraced_databases(tmp_path):
     (day / "metric" / "metric_app.csv").write_text("timestamp,tc,sr,mrt,cnt\n1795152000,frontend-proxy,100.0,71.9,901\n")
     (day / "log" / "log_service.csv").write_text("log_id,timestamp,cmdb_id,log_name,value\nl1,1795152000,cart,info,ok\n")
     prepare_day(tmp_path / "telemetry", tmp_path / "parquet", "2026_11_20", system="OtelDemo")
-    con = connect(tmp_path / "parquet", system="OtelDemo")
+    con = connect(tmp_path / "parquet")
     assert con.execute("SELECT span_id, is_call, call_target FROM trace ORDER BY span_id").fetchall() == [
         ("a", False, None), ("b", True, None), ("c", False, None), ("d", True, "astronomy-db")]
     rows = {(c, k): v for c, k, _, v in con.execute(exclusive_time.SERIES, [1795152000, 1795152060]).fetchall()}
@@ -207,3 +217,28 @@ def test_oteldemo_client_spans_are_calls_and_name_untraced_databases(tmp_path):
         ("product-catalog", "processing"): 10.0,    # 30 minus its query 20
         ("astronomy-db", "network in"): 20.0,       # the whole query: the database records no span
     }
+
+
+def test_the_store_says_which_system_it_holds_and_its_clock(tmp_path):
+    prepare_day(_day(tmp_path), tmp_path / "parquet" / "Bank", "2021_03_09")
+    prepare_day(_telecom_day(tmp_path), tmp_path / "parquet" / "Telecom", "2020_05_26", system="Telecom")
+    assert find(tmp_path / "parquet", "Telecom") == tmp_path / "parquet" / "Telecom"
+    store = open_store(find(tmp_path / "parquet", "Bank"))
+    assert store.name == "Bank" and store.tz_label == "UTC+8"
+    # The view columns come from store.json, so the core needs no knowledge of Bank's span ids.
+    assert store.con.execute("SELECT count(*) FILTER (WHERE is_call) FROM trace").fetchone()[0] == 2
+
+
+def test_the_core_imports_neither_ingest_nor_openrca():
+    import ast
+
+    for path in Path("rca/core").glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom):
+                names = [node.module or ""] + [f"{node.module}.{a.name}" for a in node.names]
+            elif isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            else:
+                continue
+            for name in names:
+                assert not name.startswith("rca") or name.startswith("rca.core"), f"{path} imports {name}"

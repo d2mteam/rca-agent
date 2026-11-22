@@ -1,4 +1,4 @@
-from rca import hypotheses
+from rca.openrca import hypotheses
 
 
 def test_answer_needs_a_supported_hypothesis_and_a_refuted_alternative(tmp_path):

@@ -3,7 +3,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from rca import microrank
+from rca.core import microrank
 
 ORDER = ["front", "recommend", "checkout", "product"]
 

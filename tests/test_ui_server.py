@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from rca.scoring import Answer
+from rca.openrca.scoring import Answer
 from rca.ui import server, settings
 
 DATA = Path("data")

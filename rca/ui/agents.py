@@ -10,7 +10,7 @@ once in rca.ui.toolspec and offered in two ways:
 
 A case runs in two steps within one session. First the agent gets the question as text and the tools, investigates
 as it sees fit and answers in its own words; it is not told how it will be scored. Then it is asked to restate that
-answer in the scorer's format (rca.ui.answer_format), and the restated answer is recorded.
+answer in the scorer's format (rca.openrca.answer_format), and the restated answer is recorded.
 """
 
 import json
@@ -22,7 +22,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from rca.ui import answer_format
+from rca.openrca import answer_format
 from rca.ui import events as ev
 from rca.ui import settings as cfg
 from rca.ui import toolspec

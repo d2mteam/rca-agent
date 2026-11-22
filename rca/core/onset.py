@@ -21,8 +21,8 @@ from dataclasses import dataclass
 import duckdb
 import numpy as np
 
-from rca import exclusive_time
-from rca.cases import Case
+from rca.core import exclusive_time
+from rca.core.store import Window
 
 BASELINE, MIN_BASELINE = 15, 8
 LEVELS = ("", "moderate", "warning", "critical")
@@ -95,35 +95,35 @@ def deviation(name: str, points: list[tuple[int, float]], start: int, end: int) 
     return best
 
 
-def component_series(con: duckdb.DuckDBPyConnection, case: Case, component: str) -> dict[str, list]:
+def component_series(con: duckdb.DuckDBPyConnection, window: Window, component: str) -> dict[str, list]:
     series: dict[str, list] = defaultdict(list)
     for kpi, minute, value in con.execute(
         """SELECT kpi_name, CAST(floor(ts / 60) * 60 AS BIGINT), avg(value) FROM metric_container
            WHERE cmdb_id = ? AND ts >= ? AND ts < ? GROUP BY ALL""",
-        [component, case.start - 3600, case.end],
+        [component, window.start - 3600, window.end],
     ).fetchall():
         series[kpi].append((minute, value))
-    for comp, kind, minute, value in con.execute(exclusive_time.SERIES, [case.start - 3600, case.end]).fetchall():
+    for comp, kind, minute, value in con.execute(exclusive_time.SERIES, [window.start - 3600, window.end]).fetchall():
         if comp == component:
             series[f"exclusive {kind} (traces)"].append((minute, value))
-    for comp, minute, value in con.execute(SPAN_DURATION, [case.start - 3600, case.end]).fetchall():
+    for comp, minute, value in con.execute(SPAN_DURATION, [window.start - 3600, window.end]).fetchall():
         if comp == component:
             series["span duration (traces)"].append((minute, value))
     return series
 
 
-def deviations(con: duckdb.DuckDBPyConnection, case: Case, component: str, pattern: str | None = None) -> list[Deviation]:
+def deviations(con: duckdb.DuckDBPyConnection, window: Window, component: str, pattern: str | None = None) -> list[Deviation]:
     found = []
-    for name, points in component_series(con, case, component).items():
+    for name, points in component_series(con, window, component).items():
         if pattern and pattern.lower() not in name.lower():
             continue
-        d = deviation(name, points, case.start, case.end)
+        d = deviation(name, points, window.start, window.end)
         if d:
             found.append(d)
     return sorted(found, key=lambda d: (d.onset, -d.samples))
 
 
-def callers(con: duckdb.DuckDBPyConnection, case: Case, component: str) -> dict[str, int]:
+def callers(con: duckdb.DuckDBPyConnection, window: Window, component: str) -> dict[str, int]:
     """Components calling `component` in the window, directly or through others, with their distance."""
     direct: dict[str, set] = defaultdict(set)
     for caller, callee in con.execute(
@@ -132,7 +132,7 @@ def callers(con: duckdb.DuckDBPyConnection, case: Case, component: str) -> dict[
            ON c.trace_id = p.trace_id AND c.parent_id = p.span_id AND c.span_id <> c.parent_id
            WHERE c.cmdb_id <> p.cmdb_id
            UNION SELECT DISTINCT cmdb_id, call_target FROM s WHERE call_target IS NOT NULL""",
-        [case.start, case.end],
+        [window.start, window.end],
     ).fetchall():
         direct[callee].add(caller)
     distance, frontier = {}, [component]
@@ -149,9 +149,9 @@ def callers(con: duckdb.DuckDBPyConnection, case: Case, component: str) -> dict[
     return distance
 
 
-def caller_onsets(con: duckdb.DuckDBPyConnection, case: Case, component: str) -> list[tuple[str, int, Deviation | None]]:
+def caller_onsets(con: duckdb.DuckDBPyConnection, window: Window, component: str) -> list[tuple[str, int, Deviation | None]]:
     by_component: dict[str, list] = defaultdict(list)
-    for comp, minute, value in con.execute(SPAN_DURATION, [case.start - 3600, case.end]).fetchall():
+    for comp, minute, value in con.execute(SPAN_DURATION, [window.start - 3600, window.end]).fetchall():
         by_component[comp].append((minute, value))
-    return [(caller, hops, deviation("span duration (traces)", by_component.get(caller, []), case.start, case.end))
-            for caller, hops in sorted(callers(con, case, component).items(), key=lambda kv: (kv[1], kv[0]))]
+    return [(caller, hops, deviation("span duration (traces)", by_component.get(caller, []), window.start, window.end))
+            for caller, hops in sorted(callers(con, window, component).items(), key=lambda kv: (kv[1], kv[0]))]

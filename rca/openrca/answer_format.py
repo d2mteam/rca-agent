@@ -10,8 +10,8 @@ import json
 import re
 from datetime import datetime
 
-from rca import systems
-from rca.scoring import TIME_FORMAT, Answer
+from rca.openrca import systems
+from rca.openrca.scoring import TIME_FORMAT, Answer
 
 
 def request(system: str) -> str:

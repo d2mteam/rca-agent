@@ -115,8 +115,18 @@ uv run python -m rca prepare 2021_03_09          # hoặc chỉ một ngày
 ```
 
 Mỗi ngày xong, lệnh in ra số dòng của từng bảng. Kết quả nằm ở
-`data/parquet/<hệ>/<ngày>/`. Ngày nào đã có file Parquet thì lệnh bỏ qua, nên chạy
-lại không mất công.
+`data/parquet/<hệ>/<ngày>/`, kèm file `data/parquet/<hệ>/store.json` mô tả kho. Ngày
+nào đã có file Parquet thì lệnh bỏ qua, nên chạy lại không mất công. Kho chuẩn bị từ
+trước khi có `store.json` thì chạy lại `prepare` một lần để ghi file này.
+
+OpenTelemetry Demo tự chạy đi qua thêm một bước: file OTLP của collector thành CSV theo
+ngày, file nhãn của bộ tiêm lỗi thành câu hỏi, rồi mới chuẩn bị như trên:
+
+```bash
+uv run python -m rca.ingest.oteldemo /mnt/MyData/otel-demo/telemetry data/openrca/OtelDemo
+uv run python -m rca.openrca.oteldemo /mnt/MyData/otel-demo/labels.jsonl data/openrca/OtelDemo
+uv run python -m rca --system OtelDemo prepare
+```
 
 ### 4.4 Kiểm tra
 

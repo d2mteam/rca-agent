@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-from rca.cases import CST, Case, Fault
+from rca.openrca.cases import CST, Case, Fault
 
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 TIME_TOLERANCE_SECONDS = 60
