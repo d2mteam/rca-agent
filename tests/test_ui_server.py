@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from rca.scoring import Answer
 from rca.ui import server, settings
 
 DATA = Path("data")
@@ -21,8 +22,8 @@ class FakeRun:
     release: dict = {}
     auto = True
 
-    def __init__(self, backend, task, prompt, emit, finish):
-        self.task, self.prompt, self.emit, self.finish = task, prompt, emit, finish
+    def __init__(self, backend, task, prompt, emit, finish, record=None):
+        self.task, self.prompt, self.emit, self.finish, self.record = task, prompt, emit, finish, record
         self.case = task.get("case") or f"{task['system'].lower()}-profile"
         FakeRun.release[self.case] = threading.Event()
 
@@ -36,6 +37,8 @@ class FakeRun:
                 FakeRun.release[self.case].wait(10)
             if self.task.get("write"):  # a profile or translation run writes its file
                 Path(self.task["write"]).write_text("# profile\n")
+            if self.record:  # a case records the answer restated for the scorer
+                self.record([Answer("2021-03-09 16:22:00", "Tomcat02", "high CPU usage")])
             self.emit({"kind": "done", "status": "finished", "duration_ms": 30})
             self.finish("finished")
         threading.Thread(target=go, daemon=True).start()
@@ -119,7 +122,8 @@ def test_run_streams_scores_and_answers(api):
         body = r.read().decode()
     assert "event: end" in body and body.count("data: {\"i\"") == len(s["events"])
     status, answer = api("GET", f"/api/sessions/{meta['id']}/answer")
-    assert status == 200 and answer["truth"][0]["component"] == "Tomcat02" and answer["answers"] == [] and answer["score"] == 0
+    assert status == 200 and answer["truth"][0]["component"] == "Tomcat02"
+    assert answer["answers"] == [{"time": "2021-03-09 16:22:00", "component": "Tomcat02", "reason": "high CPU usage"}]
     assert any(m["id"] == meta["id"] for m in api("GET", "/api/sessions")[1])
 
 

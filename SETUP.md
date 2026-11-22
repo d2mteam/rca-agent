@@ -27,7 +27,7 @@ công cụ nằm trong [README.md](README.md).
   | Phương pháp | Giải đúng |
   |---|---:|
   | Agent | 64/96 |
-  | z-score | 25/96 |
+  | z-score (không đoán lý do, chạy lại ngày 2026-11-21) | 10/96 |
   | Đoán ngẫu nhiên | 7/96 |
 
 ## 2. Cần chuẩn bị
@@ -250,14 +250,15 @@ Các phương pháp này không dùng LLM. Mỗi lệnh ghi đáp án vào `runs
 D="2021_03_04 2021_03_06 2021_03_07 2021_03_10 2021_03_12 2021_03_23 2021_03_24"
 uv run python -m rca baseline oracle --days $D            # dùng chính đáp án: để kiểm tra bộ chấm
 uv run python -m rca baseline random --seed 0 --days $D   # đoán ngẫu nhiên
-uv run python -m rca baseline zscore --days $D            # thống kê z-score
-uv run python -m rca baseline baro --days $D              # BARO tự đưa ra đáp án
+uv run python -m rca baseline zscore --days $D            # z-score: thời điểm và thành phần, không đoán lý do
+uv run --group baro python -m rca baseline baro --days $D # BARO: thời điểm và thành phần, không đoán lý do
 uv run python -m rca score runs/oracle/predictions.jsonl runs/random/predictions.jsonl \
   runs/zscore-before/predictions.jsonl --days $D
 ```
 
-Ở Telecom chỉ chạy được `oracle` và `random`. Hai phương pháp `zscore` và `baro` gán
-lý do dựa vào tên metric của Bank.
+`zscore` và `baro` chạy được trên mọi hệ. Chúng chỉ trả lời thời điểm và thành phần,
+lý do để trống. Với câu không có dữ liệu ở giờ trước cửa sổ, `zscore` không trả lời
+nếu hệ đó không có ngày bình thường để so (như Telecom).
 
 ## 8. Lỗi thường gặp
 

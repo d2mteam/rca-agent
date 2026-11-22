@@ -11,8 +11,8 @@
    This follows the authors' fse-baro package: increases only, and a series
    constant before the split is dropped. The paper (Eq. 3, Algorithm 1) scores
    |x - median| / IQR instead, counting drops too; two_sided=True does that.
-   The top columns of candidate components whose KPI maps to a reason give
-   the component and the reason.
+   The top columns of candidate components give the component. BARO ranks
+   metrics and does not name a reason, so the reason is left empty.
 
 Needs the optional group: `uv run --group baro python -m rca baseline baro`.
 """
@@ -29,16 +29,17 @@ from baro.root_cause_analysis import preprocess
 from rca import systems
 from rca.cases import CST, Case
 from rca.scoring import TIME_FORMAT, Answer
-from rca.statistical import reason_for
 
 
-def minute_table(con: duckdb.DuckDBPyConnection, start: int, end: int, components: tuple[str, ...]) -> pd.DataFrame:
-    components = list(components)
-    marks = ", ".join("?" * len(components))
+def minute_table(con: duckdb.DuckDBPyConnection, start: int, end: int,
+                 components: tuple[str, ...] | None = None) -> pd.DataFrame:
+    """Every metric series (of these components only, when given) and the business columns, one row per minute."""
+    components = list(components or [])
+    only = f"AND cmdb_id IN ({', '.join('?' * len(components))})" if components else "AND cmdb_id IS NOT NULL"
     long = con.execute(
         f"""
         SELECT CAST(floor(ts / 60) * 60 AS BIGINT) AS time, cmdb_id || '|' || kpi_name AS col, avg(value) AS value
-        FROM metric_container WHERE ts >= ? AND ts < ? AND cmdb_id IN ({marks}) GROUP BY ALL
+        FROM metric_container WHERE ts >= ? AND ts < ? {only} GROUP BY ALL
         UNION ALL
         SELECT CAST(floor(ts / 60) * 60 AS BIGINT), tc || '_latency', avg(mrt) FROM metric_app WHERE ts >= ? AND ts < ? GROUP BY ALL
         UNION ALL
@@ -66,7 +67,7 @@ def rank_series(con: duckdb.DuckDBPyConnection, case: Case, two_sided: bool = Fa
     The score is BARO's max((x - median) / IQR) after the split, with an IQR of 0
     counting as 1; onset is the first row after the split scoring 3 or more.
     """
-    data = minute_table(con, case.start - 3600, case.end, systems.get(case.system).components)
+    data = minute_table(con, case.start - 3600, case.end)  # every component in the data, not only the answerable ones
     window_rows = [i for i, t in enumerate(data["time"]) if t >= case.start]
     # bocpd reports a change first seen in row i as i + 1, and always reports len(data).
     changed_rows = [i - 1 for i in bocpd(data) if i < len(data)]
@@ -90,13 +91,13 @@ def rank_series(con: duckdb.DuckDBPyConnection, case: Case, two_sided: bool = Fa
 
 def answer(con: duckdb.DuckDBPyConnection, case: Case) -> list[Answer]:
     split_time, ranked = rank_series(con, case)
-    chosen: list[tuple[str, str]] = []
+    candidates = systems.get(case.system).components
+    chosen: list[str] = []
     for r in ranked:
-        component, _, kpi = r.column.partition("|")
-        reason = reason_for(kpi)
-        if reason and component not in {c for c, _ in chosen}:
-            chosen.append((component, reason))
+        component = r.column.partition("|")[0]  # business columns (<service>_latency) name no component
+        if component in candidates and component not in chosen:
+            chosen.append(component)
         if len(chosen) == len(case.faults):
             break
     time = datetime.fromtimestamp(split_time, CST).strftime(TIME_FORMAT)
-    return [Answer(time, component, reason) for component, reason in chosen]
+    return [Answer(time, component, "") for component in chosen]

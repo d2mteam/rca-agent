@@ -2,11 +2,15 @@
 
 The agent gets the project's investigation tools and nothing else: no shell, no file access. The tools are defined
 once in rca.ui.toolspec and offered in two ways:
-- claude_code: the `claude` CLI installed on this machine, in print mode with stream-json output, with every built-in
-  tool turned off (--tools "") and the rca tools served by rca.ui.mcp_tools (--mcp-config, --strict-mcp-config);
-  user and project settings are not loaded.
+- claude_code: the `claude` CLI installed on this machine, in print mode with stream-json input and output, with every
+  built-in tool turned off (--tools "") and the rca tools served by rca.ui.mcp_tools (--mcp-config,
+  --strict-mcp-config); user and project settings are not loaded.
 - api: the Anthropic SDK against the configured provider (Anthropic or an Anthropic-compatible base URL), a tool-use
   loop over the same tools.
+
+A case runs in two steps within one session. First the agent gets the question as text and the tools, investigates
+as it sees fit and answers in its own words; it is not told how it will be scored. Then it is asked to restate that
+answer in the scorer's format (rca.ui.answer_format), and the restated answer is recorded.
 """
 
 import json
@@ -15,91 +19,52 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import asdict
 from pathlib import Path
 
+from rca.ui import answer_format
 from rca.ui import events as ev
 from rca.ui import settings as cfg
 from rca.ui import toolspec
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# The project's blind-test instructions for one case, with the shell commands replaced by the tools the agent gets.
-RULES = """You are doing root-cause analysis (RCA) on an incident of a system. Solve this one case on your own: {case}.
+PROMPT = """You are investigating an incident in a software system.
 
-## Tools
-You have only the tools of this RCA project: question, overview, calls, series, logs, baro, exclusive, traces, onset,
-hypothesis_add, hypothesis_test, hypothesis_list and submit{read_tool}. They all work on case {case}; you do not pass
-the case id. Every investigation tool also takes optional filter, head and tail to return only part of its output.
-You can call several tools in one turn, and batch runs several of them in one call and returns all their outputs:
-use either for calls that do not depend on each other.
-{profile_rule}
-## How to work
-Start with `question`: it prints the query, the time window and the components and reasons you must answer with.
-Then reason about the system as an experienced backend engineer would, and use the tools when you need data to settle
-a question you have. Before a tool call, say what you want to find out and why; after it, say what the result means
-for the system before you decide the next step. You do not have to call a tool every turn: when what you have seen is
-enough to think further or to answer, think or answer. Statistical rankings and labels from the tools are hints, not
-conclusions: judge yourself whether what they point at could really be the fault.
-hypothesis_add, hypothesis_test and hypothesis_list record candidate causes if you find that useful; they are not
-required.
-The fault time is graded within ±60 seconds of when the root cause started. Component and reason must be exact strings
-from the lists the question prints.
-Submit one answer per failure with submit (append=true for the second and later failures of a multi-failure query;
-without it a submit replaces earlier answers). Always submit time, component and reason even if only some are asked.
-Never leave the case without a submission.
+{question}
 
-## Final report
-Give: the submitted answer; the causes you considered and why you kept or dropped each; whether the profile changed a
-decision; and your confidence (low/med/high)."""
+You have tools to read this system's telemetry (metrics, logs, traces) and to run analyses on it; each tool's \
+description says what it does. Investigate as you see fit, then give your answer."""
 
-# A reader watching the session needs the hypotheses and the evidence written out in full.
-WRITING = """## How to write (read this first)
-Write your reasoning in full sentences that a reader who does not see the tool output can follow: say what you saw and
-what you conclude, without telegraphic notes, shorthand, or arrows and abbreviations you do not explain. Use what you
-have already observed; do not run extra tools only to have more to write. If you use the hypothesis tools, write
-if_true, if_false and the evidence the same way. In the final report, explain each cause you considered and why you
-kept or dropped it the same way.
+VIETNAMESE = "\n\nWrite your final answer in Vietnamese."
 
-"""
-
-# Added only when the user picks Vietnamese: the investigation stays in English, the closing report gets a Vietnamese
-# version as well.
-VIETNAMESE_REPORT = """
-After the final report, give the same report again in Vietnamese. Keep component, reason, metric and tool names and
-numbers as they are."""
+FORMAT_CALLS = 4  # model calls allowed for restating the answer (API backend)
 
 
 def profile_path(system: str) -> Path | None:
-    """The profile the agent reads: the English one (the Vietnamese translation is for people reading the UI)."""
+    """The profile the agent can read: the English one (the Vietnamese translation is for people reading the UI)."""
     from rca.ui import profiles
 
     path = profiles.path(system)
     return path if path.exists() else None
 
 
-def instructions(case: str, system: str, use_profile: bool, language: str = "en") -> str:
-    profile = profile_path(system) if use_profile else None
-    rule = ("First call read_profile: a profile of this system written from healthy periods (no faults). It describes\n"
-            "topology, which data each component has, normal levels and what the statistical tools report as noise when\n"
-            "nothing is wrong. Use it as background.\n") if profile else "There is no system profile for this system.\n"
-    text = RULES.format(case=case, profile_rule=rule, read_tool=", and read_profile" if profile else "")
-    # The writing section goes right after the opening line, where it is not missed.
-    first, rest = text.split("\n\n", 1)
-    return f"{first}\n\n{WRITING}{rest}" + (VIETNAMESE_REPORT if language == "vi" else "")
+def instructions(question: str, language: str = "en") -> str:
+    return PROMPT.format(question=question.strip()) + (VIETNAMESE if language == "vi" else "")
 
 
-def case_task(case: str, system: str, run: str, use_profile: bool, language: str = "en") -> dict:
+def case_task(case: str, system: str, run: str, use_profile: bool) -> dict:
     profile = profile_path(system) if use_profile else None
     return {"mode": "case", "system": system, "case": case, "run": run, "read": str(profile or ""), "write": ""}
 
 
 class Run(threading.Thread):
-    """One agent run; `emit` receives every UI event, `finish` the final status."""
+    """One agent run; `emit` receives every UI event, `finish` the final status, `record` a case's answers."""
 
-    def __init__(self, backend: str, task: dict, prompt: str, emit, finish):
+    def __init__(self, backend: str, task: dict, prompt: str, emit, finish, record=None):
         super().__init__(daemon=True)
         self.backend, self.task, self.prompt = backend, task, prompt
-        self.emit, self.finish = emit, finish
+        self.emit, self.finish, self.record = emit, finish, record
         self.stopped = threading.Event()
         self.process: subprocess.Popen | None = None
 
@@ -116,15 +81,33 @@ class Run(threading.Thread):
             status = "error"
         self.finish("stopped" if self.stopped.is_set() else status)
 
+    def _after_turn(self, stage: str, text: str) -> tuple[str, str | None]:
+        """The stage after a turn that ended with `text`, and the message that starts it (None: the run is over)."""
+        if self.task["mode"] != "case" or self.record is None:
+            return "over", None
+        system = self.task["system"]
+        if stage == "investigate":
+            message = answer_format.request(system)
+            self.emit({"kind": "phase", "phase": "format", "text": message})
+            return "format", message
+        answers, problems = answer_format.parse(text, system)
+        self.emit({"kind": "answer", "answers": [asdict(a) for a in answers], "problems": problems})
+        if problems and stage == "format":
+            message = answer_format.correction(problems)
+            self.emit({"kind": "phase", "phase": "fix", "text": message})
+            return "fix", message
+        self.record(answer_format.scorable(answers))
+        return "over", None
+
     # --- claude code -------------------------------------------------------------------------------
     def command(self, settings: dict) -> tuple[list[str], dict]:
-        """The claude command line and environment for this run."""
+        """The claude command line and environment for this run; the messages go in on stdin."""
         model = (settings["model"] if settings["claude_code_use_provider"] and settings["model"].strip()
                  else settings["claude_code_model"])
         server = {"type": "stdio", "command": sys.executable, "args": ["-m", "rca.ui.mcp_tools"],
                   "env": {"RCA_UI_TASK": json.dumps(self.task), "PYTHONPATH": str(ROOT)}}
-        command = ["claude", "-p", self.prompt, "--output-format", "stream-json", "--verbose", "--model", model,
-                   "--permission-mode", "dontAsk", "--setting-sources", "", "--no-session-persistence",
+        command = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                   "--model", model, "--permission-mode", "dontAsk", "--setting-sources", "", "--no-session-persistence",
                    "--tools", "", "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {"rca": server}}),
                    "--allowedTools", "mcp__rca"]
         # Keep the login (CLAUDE_CONFIG_DIR) but drop API credentials and the variables of any Claude Code session the
@@ -136,12 +119,27 @@ class Run(threading.Thread):
         }
         return command, env
 
+    def _send(self, text: str | None) -> None:
+        """Send the next user message, or close stdin so the CLI ends after its current turn."""
+        stdin = self.process.stdin
+        try:
+            if text is None:
+                stdin.close()
+            else:
+                stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+                stdin.flush()
+        except (BrokenPipeError, ValueError):  # the CLI already ended
+            pass
+
     def _claude_code(self) -> str:
         command, env = self.command(cfg.load())
         self.emit({"kind": "prompt", "text": self.prompt})
-        self.process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        text=True, bufsize=1)
-        started, status = {}, "finished"
+        began = time.time()
+        self.process = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, bufsize=1)
+        self._send(self.prompt)
+        started, stage, texts, done = {}, "investigate", [], None
+        turns, usage = 0, {}  # each turn reports its own; the session shows their sums
         for raw in self.process.stdout:
             if not raw.strip():
                 continue
@@ -151,20 +149,33 @@ class Run(threading.Thread):
                 continue
             for e in ev.normalise(line):
                 if e["kind"] == "prompt":
-                    continue  # already emitted
+                    continue  # the messages are emitted when sent
                 if e["kind"] == "tool_call":
                     started[e["id"]] = time.time()
                 if e["kind"] == "tool_result" and e["id"] in started:
                     e["ms"] = int(1000 * (time.time() - started.pop(e["id"])))
-                if e["kind"] == "done":
-                    status = e["status"]
+                if e["kind"] == "text":
+                    texts.append(e["text"])
+                if e["kind"] == "done":  # every turn ends with one; only the last is shown, with the totals
+                    done = e
+                    turns += e.get("turns") or 0
+                    for k, v in (e.get("usage") or {}).items():
+                        if isinstance(v, int):
+                            usage[k] = usage.get(k, 0) + v
+                    over = e["status"] == "error" or self.stopped.is_set()
+                    stage, message = ("over", None) if over else self._after_turn(stage, e.get("result") or "\n".join(texts))
+                    texts = []
+                    self._send(message)
+                    continue
                 self.emit(e)
         err = self.process.stderr.read()
         code = self.process.wait()
+        if done:  # total_cost_usd already covers the whole session
+            self.emit({**done, "duration_ms": int(1000 * (time.time() - began)), "turns": turns, "usage": usage})
         if code != 0 and not self.stopped.is_set():
             self.emit({"kind": "error", "text": (err or f"claude exited with {code}")[-4000:]})
             return "error"
-        return status
+        return done["status"] if done else "error"
 
     # --- api ----------------------------------------------------------------------------------------
     def _api(self) -> str:
@@ -191,29 +202,50 @@ class Run(threading.Thread):
                    "base_url": s["base_url"].strip() or "https://api.anthropic.com", "tools": [t["name"] for t in tools]})
         messages = [{"role": "user", "content": self.prompt}]
         usage = {"input_tokens": 0, "output_tokens": 0}
-        started, status = time.time(), "finished"
-        for turn in range(int(s["max_iterations"])):
-            if self.stopped.is_set():
+        began, stage, status, turns = time.time(), "investigate", "finished", 0
+        budget = int(s["max_iterations"])
+        while True:
+            text, status, calls = self._api_turn(client, params, messages, usage, budget)
+            turns += calls
+            if status != "finished" or self.stopped.is_set():
                 break
+            stage, message = self._after_turn(stage, text)
+            if message is None:
+                break
+            if messages[-1]["role"] == "user":  # the call budget ran out right after tool results
+                messages[-1]["content"] = [*messages[-1]["content"], {"type": "text", "text": message}]
+            else:
+                messages.append({"role": "user", "content": message})
+            budget = FORMAT_CALLS
+        self.emit({"kind": "done", "status": status, "duration_ms": int(1000 * (time.time() - began)),
+                   "turns": turns, "usage": usage})
+        return status
+
+    def _api_turn(self, client, params: dict, messages: list, usage: dict, budget: int) -> tuple[str, str, int]:
+        """Model calls until one answers without calling a tool: its text, the status and the number of calls."""
+        for n in range(1, budget + 1):
+            if self.stopped.is_set():
+                return "", "stopped", n - 1
             response = client.beta.messages.create(**params, messages=messages)
             if response.usage:
                 usage["input_tokens"] += response.usage.input_tokens or 0
                 usage["output_tokens"] += response.usage.output_tokens or 0
+            texts = []
             for block in response.content:
                 if block.type == "thinking" and (block.thinking or "").strip():
                     self.emit({"kind": "thinking", "text": block.thinking})
                 elif block.type == "text" and block.text.strip():
                     self.emit({"kind": "text", "text": block.text})
+                    texts.append(block.text)
             if response.stop_reason == "refusal":
                 self.emit({"kind": "error", "text": "the model declined the request (stop_reason: refusal)"})
-                status = "error"
-                break
+                return "", "error", n
             messages.append({"role": "assistant", "content": response.content})  # thinking blocks passed back unchanged
             if response.stop_reason == "pause_turn":
                 continue
             calls = [b for b in response.content if b.type == "tool_use"]
             if not calls:
-                break
+                return "\n".join(texts), "finished", n
             results = []
             for block in calls:
                 self.emit(ev.tool_call_event(block.id, block.name, dict(block.input)))
@@ -223,6 +255,5 @@ class Run(threading.Thread):
                            "ms": int(1000 * (time.time() - t0))})
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": output, "is_error": is_error})
             messages.append({"role": "user", "content": results})
-        self.emit({"kind": "done", "status": status, "duration_ms": int(1000 * (time.time() - started)),
-                   "turns": turn + 1, "usage": usage})
-        return status
+        self.emit({"kind": "error", "text": f"stopped after {budget} model calls (max_iterations in Settings)"})
+        return "", "finished", budget

@@ -111,7 +111,9 @@ Năm thành phần của project:
    quả cũ.
    - Đáp án được chấm theo đúng luật của OpenRCA (mục 1.5).
    - Kết quả được so với các phương pháp không dùng LLM: đoán ngẫu nhiên, và hai
-     phương pháp thống kê (z-score, BARO) tự đưa ra đáp án.
+     phương pháp thống kê (z-score, BARO) tự đưa ra đáp án. Hai phương pháp thống
+     kê chỉ trả lời thời điểm và thành phần. Chúng không đoán lý do, vì muốn đoán
+     thì phải viết tay luật về ý nghĩa của từng metric.
 
 Mã nguồn của project chỉ gồm phần chuẩn hóa dữ liệu, các công cụ và bộ chấm điểm.
 Agent được khởi chạy riêng, bên ngoài mã nguồn.
@@ -1175,11 +1177,16 @@ hệ thống. Mỗi agent giải một lô khoảng 10 câu.
 | Phương pháp | Giải đúng | Điểm trung bình | Thời điểm đúng | Máy đúng | Lý do đúng |
 |---|---:|---:|---:|---:|---:|
 | Agent | **64/96 (66,7%)** | 72,3% | 65,6% | 85,5% | 63,2% |
-| z-score (thống kê, không LLM) | 25/96 (26,0%) | 34,8% | 26,6% | 40,3% | 42,1% |
+| z-score (thống kê, không LLM, không đoán lý do) | 10/96 (10,4%) | 22,4% | 35,9% | 38,7% | 0% |
 | Đoán ngẫu nhiên | 7/96 (7,3%) | 10,2% | 7,8% | 6,5% | 10,5% |
 
 Ba cột cuối là tỉ lệ ô đúng của từng trường, chỉ tính trên các câu có hỏi trường
 đó.
+
+Trước ngày 21/11, dòng z-score ghi 25/96. Con số đó không phải thống kê thuần.
+Baseline khi ấy dùng một bảng viết tay ánh xạ tên KPI của Bank sang lý do, và một
+phần bảng được rút ra từ việc xem đáp án của các câu dev. Bảng đã bị bỏ. Giờ
+z-score không trả lời lý do, nên mọi câu có hỏi lý do đều bị tính sai.
 
 Theo lý do của sự cố, agent trả lời đúng hoàn toàn được:
 
@@ -1199,7 +1206,7 @@ chạy với các cấu hình khác nhau:
 
 | Cấu hình | Giải đúng |
 |---|---:|
-| z-score | 10/30 |
+| z-score (không đoán lý do) | 3/30 |
 | Agent tự do: không có vòng giả thuyết, không có hồ sơ | 15/30 |
 | Agent + vòng giả thuyết | 19/30 |
 | Agent + vòng giả thuyết + hồ sơ hệ thống | 23/30 |
@@ -1251,7 +1258,7 @@ repo chuyển sang bài toán RCA trên OpenRCA.
 
 | Vấn đề | Khắc phục |
 |---|---|
-| Thiết kế đầu tiên (31/10) để code làm phần lớn việc. Code chọn bằng chứng và gán lý do theo luật, ví dụ dựa vào tên KPI. LLM chỉ chọn một đáp án trong các ứng viên code đưa ra. Luật trong code là kiến thức đoán trước. Muốn tăng điểm thì phải chồng thêm luật, và luật mới chỉ khớp với những câu đã xem. | Ngày 6/11, bỏ mọi luật gán ý nghĩa khỏi công cụ: công cụ chỉ báo cái gì lệch, LLM tự diễn giải. Ngày 19/11, bỏ hẳn luồng do code dẫn dắt. |
+| Thiết kế đầu tiên (31/10) để code làm phần lớn việc. Code chọn bằng chứng và gán lý do theo luật, ví dụ dựa vào tên KPI. LLM chỉ chọn một đáp án trong các ứng viên code đưa ra. Luật trong code là kiến thức đoán trước. Muốn tăng điểm thì phải chồng thêm luật, và luật mới chỉ khớp với những câu đã xem. Một phần luật được viết sau khi xem đáp án của các câu dev. | Ngày 6/11, bỏ luật gán ý nghĩa khỏi công cụ của agent: công cụ chỉ báo cái gì lệch, LLM tự diễn giải. Ngày 19/11, bỏ hẳn luồng do code dẫn dắt. Bảng luật tên KPI → lý do còn sót lại trong hai baseline thống kê, đến ngày 21/11 mới bỏ (mục 4.1). |
 | Agent hay chốt ngay thứ được công cụ xếp đầu, không cân nhắc khả năng khác. | Thêm vòng giả thuyết: `submit` từ chối nếu chưa có một giả thuyết khác bị bác. Trên 30 câu: 15/30 → 19/30. |
 | Agent không biết mức bình thường của hệ thống, nên coi nhiễu thường ngày là lỗi. | Thêm hồ sơ hệ thống, do một agent khác viết từ các khoảng thời gian không có sự cố. Trên 30 câu: 19/30 → 23/30 (5 câu thành đúng, 1 câu thành sai). |
 | Hồ sơ Telecom ban đầu gọi một số đợt bất thường trong các cửa sổ "khỏe" là "dao động bình thường". Có một cửa sổ (31/5, 01:18) thời gian phản hồi lên khoảng 22 giây, nhiều khả năng là sự cố thật nhưng không được gán nhãn. | Sửa câu đó trong hồ sơ thành: không biết đó là sự cố không gán nhãn hay hành vi bình thường. |

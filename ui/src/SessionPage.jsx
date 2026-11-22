@@ -109,12 +109,29 @@ function Thinking({ text }) {
   );
 }
 
-function Prompt({ text }) {
+function Prompt({ text, title = "Lời dặn agent nhận được" }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="prompt-card">
-      <div className="prompt-head" onClick={() => setOpen(!open)}>📋 Lời dặn agent nhận được {open ? "▾" : "▸"}</div>
+      <div className="prompt-head" onClick={() => setOpen(!open)}>📋 {title} {open ? "▾" : "▸"}</div>
       {open && <pre className="output">{text}</pre>}
+    </div>
+  );
+}
+
+// Step 2 of a case: the agent, done investigating, restates its answer in the scorer's format.
+const PHASES = {
+  format: "Bước 2 · agent viết lại câu trả lời theo định dạng chấm (OpenRCA)",
+  fix: "Câu trả lời sai định dạng · agent được sửa một lần",
+};
+
+function RestatedAnswer({ step }) {
+  return (
+    <div className="verdict-card">
+      <div className="section-title">Câu trả lời đã chuyển sang định dạng chấm</div>
+      {step.answers.length ? step.answers.map((a, i) => <div key={i} className="mono small">{a.time} · {a.component} · {a.reason}</div>)
+        : <div className="muted">Không đọc được câu trả lời nào.</div>}
+      {step.problems.length > 0 && <ul className="small err">{step.problems.map((p, i) => <li key={i}>{p}</li>)}</ul>}
     </div>
   );
 }
@@ -134,6 +151,15 @@ function Step({ step, n }) {
       );
     case "prompt":
       return <Prompt text={step.text} />;
+    case "phase":
+      return (
+        <div>
+          <div className="phase-line">{PHASES[step.phase] || step.phase}</div>
+          <Prompt text={step.text} title="Tin nhắn gửi agent" />
+        </div>
+      );
+    case "answer":
+      return <RestatedAnswer step={step} />;
     case "info":
       if (step.backend === "claude_code") return null; // the CLI reports the model it actually runs just after
       return <div className="info-line">Model <b>{step.model}</b>{step.backend ? ` · ${step.backend === "api" ? "Claude API" : "Claude Code"}` : ""}{step.base_url ? ` · ${step.base_url}` : ""}</div>;

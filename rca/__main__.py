@@ -3,7 +3,7 @@
 import argparse
 import json
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -62,8 +62,8 @@ def cmd_cases(args: argparse.Namespace) -> None:
 def cmd_baseline(args: argparse.Namespace) -> None:
     cases = _cases(args)
     run_name = args.name
-    if args.system != "Bank" and args.name not in ("oracle", "random"):
-        raise SystemExit(f"{args.name} maps Bank KPI names to reasons; on {args.system} only oracle and random run")
+    if args.system != "Bank" and args.name == "openrca-agent":
+        raise SystemExit("openrca-agent reads OpenRCA's archive of Bank answers; it only runs on Bank")
     if args.name == "oracle":
         predictions = baselines.oracle(cases)
     elif args.name == "random":
@@ -136,15 +136,30 @@ def _normal_window(case_id: str, cases, system: str) -> Case | None:
     return Case(case_id, "", "", frozenset(), start, end, (), system)
 
 
+def _clock(text: str) -> int:
+    """'YYYY-MM-DD HH:MM' or 'YYYY-MM-DD HH:MM:SS' in UTC+8, the clock of the data and the questions."""
+    for form in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return int(datetime.strptime(text.strip(), form).replace(tzinfo=CST).timestamp())
+        except ValueError:
+            pass
+    raise SystemExit(f"{text!r} is not a time: write YYYY-MM-DD HH:MM")
+
+
 def cmd_tool(args: argparse.Namespace) -> None:
     system = _system_of(args.case_id, args.system)
     cases = _load_cases(args, system)
     case = _normal_window(args.case_id, cases, system) or next((c for c in cases if c.case_id == args.case_id), None)
     if case is None:
         raise SystemExit(f"no case {args.case_id}")
-    component = getattr(args, "component", None)
-    if component is not None and args.tool not in ("hypothesis", "submit") and component not in systems.get(system).components:
-        raise SystemExit(f"unknown component {component!r}; choose from {', '.join(systems.get(system).components)}")
+    if args.start or args.end:
+        # The agent picks the time range it looks at; the case only says which system's data it reads.
+        if not (args.start and args.end):
+            raise SystemExit("give both --start and --end")
+        start, end = _clock(args.start), _clock(args.end)
+        if end <= start:
+            raise SystemExit("--end must be after --start")
+        case = replace(case, start=start, end=end)
     if args.tool == "submit" and not case.faults:
         raise SystemExit(f"{args.case_id} is a normal window; there is nothing to submit")
     if args.tool == "submit":
@@ -239,6 +254,8 @@ def main() -> None:
     tool.set_defaults(func=cmd_tool)
     tool.add_argument("--protocol", choices=["hypotheses", "free"], default="hypotheses",
                       help="hypotheses: answers must follow a tested hypothesis; free: no protocol")
+    tool.add_argument("--start", help="look at this time range instead of the case window: YYYY-MM-DD HH:MM (UTC+8)")
+    tool.add_argument("--end", help="end of that range")
     kinds = tool.add_subparsers(dest="tool", required=True)
     for name in ("question", "overview", "calls", "exclusive", "traces"):
         kinds.add_parser(name).add_argument("case_id")

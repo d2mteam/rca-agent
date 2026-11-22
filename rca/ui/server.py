@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 from rca import systems
 from rca.cases import CST, load_cases
-from rca.scoring import load_predictions, score_case
+from rca.scoring import load_predictions, score_case, write_predictions
 from rca.ui import settings as cfg
 from rca.ui import profiles
 from rca.ui.agents import Run, case_task, instructions, profile_path
@@ -95,9 +95,12 @@ class App:
             self.store.update(session_id, status=status, finished=time.time(), score=self.score(session_id))
             self._done(session_id)
 
-        task = case_task(case_id, system, meta["run"], s["use_profile"], s["language"])
-        prompt = instructions(case_id, system, s["use_profile"], s["language"])
-        run = Run(backend, task, prompt, lambda e: self.store.append(session_id, e), finish)
+        def record(answers):  # the answer restated in the scorer's format, read back by answer()
+            write_predictions(self.runs / meta["run"] / "predictions.jsonl", {case_id: answers})
+
+        task = case_task(case_id, system, meta["run"], s["use_profile"])
+        prompt = instructions(case.instruction, s["language"])
+        run = Run(backend, task, prompt, lambda e: self.store.append(session_id, e), finish, record)
         return self._enqueue(session_id, run)
 
     def _enqueue(self, session_id: str, run: Run) -> dict:

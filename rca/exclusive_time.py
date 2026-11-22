@@ -20,8 +20,8 @@ Telecom traces are taken to be serial too; that is not checked.
 A series scores (x - median) / IQR per minute against the hour before; durations are whole
 milliseconds, so an IQR below 1 ms counts as 1 ms.
 Its change is the run of consecutive minutes scoring 3 or more that holds its peak. Components
-rank by their highest-scoring change. Components outside the answer space (Bank's docker) are
-left out, as are calls whose callee is neither in the trace nor named by it.
+rank by their highest-scoring change. Every component in the traces takes part; calls whose
+callee is neither in the trace nor named by it are left out.
 """
 
 from dataclasses import dataclass
@@ -29,7 +29,6 @@ from dataclasses import dataclass
 import duckdb
 import numpy as np
 
-from rca import systems
 from rca.cases import Case
 
 THRESHOLD = 3.0
@@ -66,9 +65,8 @@ class Change:
 def changes(con: duckdb.DuckDBPyConnection, case: Case) -> list[Change]:
     """Every series whose exclusive time rose 3 or more, strongest first."""
     series: dict[tuple[str, str], list[tuple[int, float]]] = {}
-    components = systems.get(case.system).components
     for component, kind, minute, value in con.execute(SERIES, [case.start - 3600, case.end]).fetchall():
-        if component in components:
+        if component is not None:
             series.setdefault((component, kind), []).append((minute, value))
     found = []
     for (component, kind), points in series.items():

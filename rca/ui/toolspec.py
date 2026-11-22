@@ -1,18 +1,21 @@
 """The project's investigation tools as typed tools, the only abilities an agent run from the UI gets.
 
-Each tool runs the matching `python -m rca tool ...` command and returns what it prints, unchanged. The case (or the
-healthy window, when writing a profile) and the run name are filled in from the task, so the agent never types them.
+Each tool runs the matching `python -m rca tool ...` command and returns what it prints, unchanged. On a case the
+agent picks the time range of every call (start, end) and may read any time of that system's data; the case id only
+names the system and is filled in from the task, so the agent never types it. When writing a profile, the tools take
+one of the healthy windows instead.
 
 A task is a dict:
-  mode     "case" (solve a case), "profile" (survey healthy windows and write a profile) or "translate"
-  system   the OpenRCA system
+  mode     "case" (investigate an incident), "profile" (survey healthy windows and write a profile) or "translate"
+  system   the system
   case     the case id (mode "case")
   windows  the healthy windows it may use (mode "profile")
-  run      the run name hypotheses and answers go to (mode "case")
+  run      the run name the answer goes to (mode "case")
   read     the file read_profile returns, or ""
   write    the file write_profile writes (modes "profile" and "translate")
 """
 
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -24,53 +27,54 @@ BATCH_LIMIT = 20
 S = {"type": "string"}
 I = {"type": "integer"}
 
-# name: (description, properties, required, how to build the arguments after `rca tool`)
+# name: (description, properties, required, how to build the arguments after `rca tool`, given the case or window)
 INVESTIGATION = {
-    "question": ("The query, the time window and the components and reasons you must answer with.", {}, [],
-                 lambda a, w: ["question", w]),
-    "overview": ("Business KPIs per minute; log lines and spans per component vs normal.", {}, [],
-                 lambda a, w: ["overview", w]),
-    "calls": ("Caller -> callee pairs in the traces: volume and call duration vs normal.", {}, [],
-              lambda a, w: ["calls", w]),
-    "series": ("KPIs of a component whose name contains `pattern`, minute by minute (an empty pattern lists every KPI "
-               "name of the component).", {"component": S, "pattern": S}, ["component", "pattern"],
-               lambda a, w: ["series", w, a["component"], a["pattern"]]),
+    "question": ("The window and the components of the system.", {}, [], lambda a, w: ["question", w]),
+    "overview": ("Business KPIs per minute (success rate, mean response time, requests), the components that have "
+                 "metrics, logs and traces, and log lines and spans per component, each against the normal level.",
+                 {}, [], lambda a, w: ["overview", w]),
+    "calls": ("Caller -> callee pairs seen in the traces: number of calls and mean call duration against the normal "
+              "level.", {}, [], lambda a, w: ["calls", w]),
+    "series": ("KPIs of a component whose name contains `pattern`, minute by minute, with their normal mean and std "
+               "(an empty pattern lists every KPI name of the component).", {"component": S, "pattern": S},
+               ["component", "pattern"], lambda a, w: ["series", w, a["component"], a["pattern"]]),
     "logs": ("Log lines per minute and sample lines of a component, optionally only those containing `grep`.",
              {"component": S, "grep": S, "samples": I}, ["component"],
              lambda a, w: ["logs", w, a["component"], *(["--grep", a["grep"]] if a.get("grep") else []),
                            *(["--samples", str(a["samples"])] if a.get("samples") else [])]),
-    "baro": ("Metric series ranked by BARO: change point, then robust score per series; `component` keeps only its series.",
+    "baro": ("Metric series of every component ranked by BARO: a change point found over the business KPIs, then each "
+             "series scored (x - median) / IQR after it against the minutes before; `component` keeps only its series.",
              {"component": S, "top": I}, [],
              lambda a, w: ["baro", w, *(["--component", a["component"]] if a.get("component") else []),
                            *(["--top", str(a["top"])] if a.get("top") else [])]),
-    "exclusive": ("Rises in exclusive time per component, from the traces.", {}, [], lambda a, w: ["exclusive", w]),
-    "traces": ("MicroRank ranking of traced components.", {}, [], lambda a, w: ["traces", w]),
-    "onset": ("When a component's series started to deviate, and when the components calling it (from the traces) did: "
-              "to check a hypothesis's onset and order.", {"component": S, "pattern": S, "top": I}, ["component"],
+    "exclusive": ("Rises in exclusive time per component (a span's duration minus the spans it calls), from the traces.",
+                  {}, [], lambda a, w: ["exclusive", w]),
+    "traces": ("MicroRank ranking of traced components: the operations that slow or failed traces have in common.",
+               {}, [], lambda a, w: ["traces", w]),
+    "onset": ("When a component's series started to deviate, and when the components calling it (from the traces) did.",
+              {"component": S, "pattern": S, "top": I}, ["component"],
               lambda a, w: ["onset", w, a["component"], *(["--pattern", a["pattern"]] if a.get("pattern") else []),
                             *(["--top", str(a["top"])] if a.get("top") else [])]),
 }
+CASE_TOOLS = [name for name in INVESTIGATION if name != "question"]  # a case's question comes in the prompt
 
-HYPOTHESES = {
-    "hypothesis_add": ("Add a hypothesis: a candidate cause with what you expect to observe if it is true and if it is false.",
-                       {"component": S, "reason": S, "if_true": S, "if_false": S},
-                       ["component", "reason", "if_true", "if_false"],
-                       lambda a, c, run: ["hypothesis", c, "add", "--run", run, "--component", a["component"],
-                                          "--reason", a["reason"], "--if-true", a["if_true"], "--if-false", a["if_false"]]),
-    "hypothesis_test": ("Record the outcome of testing a hypothesis, with the evidence: which tool output, which numbers.",
-                        {"id": I, "status": {"type": "string", "enum": ["supported", "refuted", "open"]}, "evidence": S},
-                        ["id", "status", "evidence"],
-                        lambda a, c, run: ["hypothesis", c, "test", str(a["id"]), "--run", run, "--status", a["status"],
-                                           "--evidence", a["evidence"]]),
-    "hypothesis_list": ("List your hypotheses with their status and evidence.", {}, [],
-                        lambda a, c, run: ["hypothesis", c, "list", "--run", run]),
-    "submit": ("Submit one answer per failure (append=true for the second and later failures).",
-               {"time": {"type": "string", "description": "YYYY-MM-DD HH:MM:SS"}, "component": S, "reason": S,
-                "append": {"type": "boolean"}}, ["time", "component", "reason"],
-               lambda a, c, run: ["submit", c, "--run", run, "--time", a["time"], "--component", a["component"],
-                                  "--reason", a["reason"], *(["--append"] if a.get("append") else [])]),
+RANGE = {
+    "start": {"type": "string", "description": "start of the time range to look at, YYYY-MM-DD HH:MM in UTC+8 (the "
+                                               "clock of the question and of the data); the hour before it is the "
+                                               "normal level"},
+    "end": {"type": "string", "description": "end of the time range, YYYY-MM-DD HH:MM in UTC+8"},
 }
 
+# Tools of the earlier hypothesis protocol, no longer offered; kept so sessions saved with them still display.
+HYPOTHESES = {
+    "hypothesis_add": lambda a: ["hypothesis", "", "add", "--component", a.get("component", ""), "--reason",
+                                 a.get("reason", ""), "--if-true", a.get("if_true", ""), "--if-false", a.get("if_false", "")],
+    "hypothesis_test": lambda a: ["hypothesis", "", "test", str(a.get("id", "")), "--status", a.get("status", ""),
+                                  "--evidence", a.get("evidence", "")],
+    "hypothesis_list": lambda a: ["hypothesis", "", "list"],
+    "submit": lambda a: ["submit", "", "--time", a.get("time", ""), "--component", a.get("component", ""), "--reason",
+                         a.get("reason", ""), *(["--append"] if a.get("append") else [])],
+}
 
 # Every investigation tool can return part of its output, as `| grep`, `| head` and `| tail` did in a shell.
 TRIM = {
@@ -99,22 +103,29 @@ def _schema(properties: dict, required: list[str]) -> dict:
 def definitions(task: dict) -> list[dict]:
     """Tool definitions ({name, description, input_schema}) for the task."""
     mode, tools = task["mode"], []
-    if mode in ("case", "profile"):
-        for name, (desc, props, req, _) in INVESTIGATION.items():
-            if mode == "profile":
-                props, req = {"window": {"type": "string", "enum": task["windows"]}, **props}, ["window", *req]
-            tools.append({"name": name, "description": desc, "input_schema": _schema({**props, **TRIM}, req)})
     if mode == "case":
-        tools += [{"name": n, "description": d, "input_schema": _schema(p, r)} for n, (d, p, r, _) in HYPOTHESES.items()]
+        for name in CASE_TOOLS:
+            desc, props, req, _ = INVESTIGATION[name]
+            tools.append({"name": name, "description": desc,
+                          "input_schema": _schema({**RANGE, **props, **TRIM}, ["start", "end", *req])})
+    elif mode == "profile":
+        for name, (desc, props, req, _) in INVESTIGATION.items():
+            props = {"window": {"type": "string", "enum": task["windows"]}, **props, **TRIM}
+            tools.append({"name": name, "description": desc, "input_schema": _schema(props, ["window", *req])})
     if mode in ("case", "profile"):
         # Several tools in one call, as `a; b; c` or a for-loop did in a shell.
         names = [t["name"] for t in tools]
+        props = {"calls": {"type": "array", "minItems": 1, "maxItems": BATCH_LIMIT, "items": {
+            "type": "object", "properties": {"tool": {"type": "string", "enum": names}}, "required": ["tool"],
+            "additionalProperties": True}}}
+        note = ""
+        if mode == "case":
+            props |= {k: {**v, "description": v["description"] + "; used by every call that gives none"}
+                      for k, v in RANGE.items()}
+            note = " start and end given here apply to every call that gives none."
         tools.append({"name": "batch", "description": "Run several of the other tools in one call, one after another, and "
                       "return all their outputs, each under a header. Each call is {\"tool\": name, ...that tool's "
-                      "arguments}. Use it for calls that do not depend on each other's output.",
-                      "input_schema": _schema({"calls": {"type": "array", "minItems": 1, "maxItems": BATCH_LIMIT, "items": {
-                          "type": "object", "properties": {"tool": {"type": "string", "enum": names}}, "required": ["tool"],
-                          "additionalProperties": True}}}, ["calls"])})
+                      "arguments}." + note, "input_schema": _schema(props, ["calls"])})
     if task.get("read"):
         tools.append({"name": "read_profile", "description": "Read the system profile: how this system looks in healthy "
                       "periods." if mode == "case" else "Read the English profile to translate.",
@@ -126,17 +137,12 @@ def definitions(task: dict) -> list[dict]:
 
 
 def argv(task: dict, name: str, args: dict) -> list[str] | None:
-    """The arguments after `python -m rca` for an investigation, hypothesis or submit tool; None for the others."""
-    # Cases run without the hypothesis protocol: an answer is accepted without a supported and a refuted hypothesis,
-    # and `question` does not ask for one.
-    free = ["--protocol", "free"] if name in ("question", "submit") else []
-    if name in INVESTIGATION:
-        where = args.get("window") if task["mode"] == "profile" else task["case"]
-        system = ["--system", task["system"]] if task["mode"] == "profile" else []
-        return [*system, "tool", *free, *INVESTIGATION[name][3](args, where)]
-    if name in HYPOTHESES:
-        return ["tool", *free, *HYPOTHESES[name][3](args, task["case"], task["run"])]
-    return None
+    """The arguments after `python -m rca` for an investigation tool; None for the others."""
+    if name not in INVESTIGATION:
+        return None
+    if task["mode"] == "profile":
+        return ["--system", task["system"], "tool", "--protocol", "free", *INVESTIGATION[name][3](args, args.get("window"))]
+    return ["tool", "--start", args["start"], "--end", args["end"], *INVESTIGATION[name][3](args, task["case"])]
 
 
 def _shown(name: str, args: dict) -> str:
@@ -152,9 +158,10 @@ def call(task: dict, name: str, args: dict) -> tuple[str, bool]:
         calls = args.get("calls") or []
         if not calls or len(calls) > BATCH_LIMIT:
             return f"batch takes 1 to {BATCH_LIMIT} calls", True
+        defaults = {k: args[k] for k in RANGE if args.get(k)}
         parts, failed = [], 0
         for c in calls:
-            sub = {k: v for k, v in c.items() if k != "tool"}
+            sub = defaults | {k: v for k, v in c.items() if k != "tool"}
             tool = c.get("tool", "")
             output, is_error = (f"{tool!r} cannot be used inside batch", True) if tool == "batch" else call(task, tool, sub)
             failed += is_error
@@ -183,19 +190,21 @@ def call(task: dict, name: str, args: dict) -> tuple[str, bool]:
 
 
 def ui_call(name: str, args: dict) -> list[dict]:
-    """The call as the UI shows rca commands: [{tool, case, argv, args}], argv being what follows the case id."""
-    import shlex
+    """The call as the UI shows rca commands: [{tool, case, argv, args}], argv being what follows the case id;
+    `case` holds the window or the time range the call looks at."""
     if name == "batch":
-        return [u for c in args.get("calls") or [] for u in ui_call(c.get("tool", ""), {k: v for k, v in c.items() if k != "tool"})]
-    if name in INVESTIGATION:
-        built = INVESTIGATION[name][3](args, args.get("window", ""))
-        tool, rest = built[0], built[2:]
-    elif name in HYPOTHESES:
-        built = HYPOTHESES[name][3](args, "", "")
-        tool, rest = built[0], built[2:]
-        while "--run" in rest:  # the run name is filled in by the UI, not chosen by the agent
-            k = rest.index("--run")
-            rest = rest[:k] + rest[k + 2:]
-    else:
+        defaults = {k: args[k] for k in RANGE if args.get(k)}
+        return [u for c in args.get("calls") or []
+                for u in ui_call(c.get("tool", ""), defaults | {k: v for k, v in c.items() if k != "tool"})]
+    try:
+        if name in INVESTIGATION:
+            built = INVESTIGATION[name][3](args, "")
+        elif name in HYPOTHESES:
+            built = HYPOTHESES[name](args)
+        else:
+            return []
+    except KeyError:  # a call missing an argument it needs; the tool result says so
         return []
-    return [{"tool": tool, "case": args.get("window", ""), "argv": rest, "args": shlex.join(rest)}]
+    tool, rest = built[0], built[2:]
+    where = args.get("window") or " → ".join(str(args[k]) for k in RANGE if args.get(k))
+    return [{"tool": tool, "case": where, "argv": rest, "args": shlex.join(rest)}]

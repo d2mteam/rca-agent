@@ -74,14 +74,63 @@ def test_settings_mask_the_key_and_map_to_claude_variables(tmp_path, monkeypatch
     assert (tmp_path / "settings.json").stat().st_mode & 0o777 == 0o600
 
 
-def test_vietnamese_is_added_only_when_chosen():
-    from rca.ui.agents import VIETNAMESE_REPORT, WRITING, instructions
+def test_the_prompt_is_the_question_and_says_nothing_about_scoring():
+    from rca.ui.agents import VIETNAMESE, instructions
 
-    english = instructions("bank-114", "Bank", True)
-    vietnamese = instructions("bank-114", "Bank", True, "vi")
-    # The investigation stays in English; Vietnamese only adds a Vietnamese copy of the final report.
-    assert WRITING in english and english.index(WRITING) < english.index("## Tools")
-    assert VIETNAMESE_REPORT not in english and vietnamese == english + VIETNAMESE_REPORT
+    question = "On March 9, 2021, between 16:00 and 16:30, a failure occurred. Find its root cause."
+    english, vietnamese = instructions(question), instructions(question, "vi")
+    assert question in english and vietnamese == english + VIETNAMESE
+    # No answer format, answer space, grading rule, procedure or budget: the agent investigates as it sees fit.
+    for word in ("60 seconds", "exact", "submit", "hypothes", "high CPU usage", "Tomcat01", "Budget"):
+        assert word not in english
+
+
+def test_a_case_ends_with_the_answer_restated_for_the_scorer(monkeypatch):
+    import types
+    import anthropic
+    from rca.ui import agents, answer_format
+    from rca.ui import settings as cfg
+
+    text = lambda t: types.SimpleNamespace(type="text", text=t)
+    replies = iter([
+        [text("Tomcat02 ran out of heap from 16:22: full GCs back to back, then OutOfMemoryError.")],
+        [text('{"answers": [{"time": "2021-03-09 16:22:00", "component": "Tomcat02", "reason": "heap"}]}')],
+        [text('{"answers": [{"time": "2021-03-09 16:22:00", "component": "Tomcat02", '
+              '"reason": "JVM Out of Memory (OOM) Heap"}]}')],
+    ])
+
+    class Client:
+        def __init__(self, **kw):
+            create = lambda **kw: types.SimpleNamespace(content=next(replies), stop_reason="end_turn", usage=None)
+            self.beta = types.SimpleNamespace(messages=types.SimpleNamespace(create=create))
+
+    monkeypatch.setattr(anthropic, "Anthropic", Client)
+    monkeypatch.setattr(cfg, "load", lambda: {**cfg.DEFAULTS, "model": "claude-x"})
+    events, recorded = [], []
+    task = {"mode": "case", "system": "Bank", "case": "bank-114", "run": "ui-x", "read": "", "write": ""}
+    run = agents.Run("api", task, "the question", events.append, lambda status: None, recorded.append)
+    assert run._api() == "finished"
+    steps = [e for e in events if e["kind"] in ("phase", "answer")]
+    # Asked for the format only after answering; a reply in the wrong form gets one correction.
+    assert [(e["kind"], e.get("phase")) for e in steps] == [("phase", "format"), ("answer", None), ("phase", "fix"),
+                                                             ("answer", None)]
+    assert steps[0]["text"] == answer_format.request("Bank") and steps[1]["problems"]
+    assert [(a.component, a.reason) for a in recorded[0]] == [("Tomcat02", "JVM Out of Memory (OOM) Heap")]
+
+
+def test_the_restated_answer_is_checked_for_form_only():
+    from rca.ui import answer_format
+
+    request = answer_format.request("Bank")
+    assert "Tomcat01" in request and "network packet loss" in request
+    good = ('Here it is:\n```json\n{"answers": [{"time": "2021-03-09 16:22:00", "component": "Tomcat02", '
+            '"reason": "high CPU usage"}]}\n```')
+    answers, problems = answer_format.parse(good, "Bank")
+    assert problems == [] and answers[0].component == "Tomcat02"
+    answers, problems = answer_format.parse('{"answers": [{"time": "16:22", "component": "dockerA1", "reason": "slow"}]}',
+                                            "Bank")
+    assert len(problems) == 3 and answer_format.scorable(answers) == []
+    assert answer_format.parse("I could not decide.", "Bank") == ([], ["no JSON object in the reply"])
 
 
 def test_profile_windows_are_checked_and_written_into_the_instructions():
@@ -106,7 +155,7 @@ def test_runs_wait_their_turn(tmp_path, monkeypatch):
     release = {}
 
     class FakeRun:
-        def __init__(self, backend, task, prompt, emit, finish):
+        def __init__(self, backend, task, prompt, emit, finish, record=None):
             self.case, self.finish, self.started = task["case"], finish, threading.Event()
             release[self.case] = threading.Event()
 
@@ -154,19 +203,21 @@ def test_the_agent_gets_only_the_project_tools():
     from rca.ui import toolspec
 
     case = {"mode": "case", "system": "Bank", "case": "bank-114", "run": "ui-x", "read": "/repo/profiles/bank.md", "write": ""}
-    names = [t["name"] for t in toolspec.definitions(case)]
-    assert names == ["question", "overview", "calls", "series", "logs", "baro", "exclusive", "traces", "onset",
-                     "hypothesis_add", "hypothesis_test", "hypothesis_list", "submit", "batch", "read_profile"]
-    # The case id and the run name are filled in, never typed by the agent.
-    assert toolspec.argv(case, "series", {"component": "Tomcat02", "pattern": "CPU"}) == [
-        "tool", "series", "bank-114", "Tomcat02", "CPU"]
-    assert toolspec.argv(case, "hypothesis_test", {"id": 2, "status": "refuted", "evidence": "x; y"}) == [
-        "tool", "hypothesis", "bank-114", "test", "2", "--run", "ui-x", "--status", "refuted", "--evidence", "x; y"]
+    tools = {t["name"]: t for t in toolspec.definitions(case)}
+    # Tools that read and analyse the data; no question, answer or hypothesis tool.
+    assert list(tools) == ["overview", "calls", "series", "logs", "baro", "exclusive", "traces", "onset", "batch",
+                           "read_profile"]
+    assert tools["series"]["input_schema"]["required"] == ["start", "end", "component", "pattern"]
+    # The agent picks the time range; the case id, which names the system, is filled in.
+    assert toolspec.argv(case, "series", {"start": "2021-03-09 16:00", "end": "2021-03-09 17:00", "component": "Tomcat02",
+                                          "pattern": "CPU"}) == [
+        "tool", "--start", "2021-03-09 16:00", "--end", "2021-03-09 17:00", "series", "bank-114", "Tomcat02", "CPU"]
     assert toolspec.call(case, "bash", {"command": "cat README.md"}) == ("unknown tool 'bash'", True)
+    assert toolspec.call(case, "submit", {"time": "x"}) == ("unknown tool 'submit'", True)
     profile = {"mode": "profile", "system": "Bank", "windows": ["normal-2021_03_06-0930"], "read": "", "write": "/tmp/p.md"}
     assert [t["name"] for t in toolspec.definitions(profile)][-2:] == ["batch", "write_profile"]
     assert toolspec.argv(profile, "overview", {"window": "normal-2021_03_06-0930"}) == [
-        "--system", "Bank", "tool", "overview", "normal-2021_03_06-0930"]
+        "--system", "Bank", "tool", "--protocol", "free", "overview", "normal-2021_03_06-0930"]
     assert toolspec.call(profile, "overview", {"window": "normal-2021_03_07-0930"})[1] is True  # not a given window
     translate = {"mode": "translate", "system": "Bank", "read": "/repo/profiles/bank.md", "write": "/repo/profiles/bank.vi.md"}
     assert [t["name"] for t in toolspec.definitions(translate)] == ["read_profile", "write_profile"]
@@ -206,7 +257,7 @@ def test_investigation_tools_can_return_part_of_their_output():
 
     case = {"mode": "case", "system": "Bank", "case": "bank-114", "run": "ui-x", "read": "", "write": ""}
     schema = {t["name"]: t["input_schema"]["properties"] for t in toolspec.definitions(case)}
-    assert {"filter", "head", "tail"} <= set(schema["baro"]) and "filter" not in schema["submit"]
+    assert {"filter", "head", "tail"} <= set(schema["baro"]) and "filter" not in schema["batch"]
     text = "a Tomcat01\nb tomcat02\nc MG01\nd Tomcat03"
     assert toolspec.trim(text, {"filter": "TOMCAT"}) == "a Tomcat01\nb tomcat02\nd Tomcat03"
     assert toolspec.trim(text, {"filter": "tomcat", "head": 2}) == "a Tomcat01\nb tomcat02"
@@ -214,23 +265,21 @@ def test_investigation_tools_can_return_part_of_their_output():
     assert toolspec.trim(text, {"filter": "redis"}).startswith("(no line left")
 
 
-def test_instructions_allow_several_tools_per_turn():
-    from rca.ui.agents import instructions
-    assert "several tools in one turn" in instructions("bank-114", "Bank", True)
-
-
-
 def test_batch_runs_several_tools_in_one_call():
     from rca.ui import events, toolspec
 
     case = {"mode": "case", "system": "Bank", "case": "bank-114", "run": "ui-batch-test", "read": "", "write": ""}
-    calls = [{"tool": "question", "head": 1}, {"tool": "series", "component": "Tomcat02", "pattern": "JVMMemoryUsed",
-                                                "tail": 1}, {"tool": "series", "component": "Nope", "pattern": "x"}]
-    output, failed = toolspec.call(case, "batch", {"calls": calls})
+    calls = [{"tool": "overview", "head": 1}, {"tool": "series", "component": "Tomcat02", "pattern": "JVMMemoryUsed",
+                                                "tail": 1}, {"tool": "series", "component": "Tomcat02", "pattern": "x",
+                                                             "start": "yesterday"}]
+    # start and end of the batch apply to every call that gives none.
+    output, failed = toolspec.call(case, "batch", {"start": "2021-03-09 16:00", "end": "2021-03-09 16:30", "calls": calls})
     assert not failed  # one of three failed, not all
-    assert output.count("=== ") == 3 and "=== question(head=1) ===" in output and "16:28=48.00" in output
-    assert "[error]" in output.split("=== series(component='Nope'")[1]
+    assert output.count("=== ") == 3 and "=== overview(start='2021-03-09 16:00'" in output and "16:28=48.00" in output
+    assert "[error]" in output.split("start='yesterday'")[1] and "not a time" in output
     assert toolspec.call(case, "batch", {"calls": [{"tool": "batch", "calls": []}]})[1] is True
-    # The UI sees every call inside the batch.
-    shown = events.tool_call_event("t", "mcp__rca__batch", {"calls": calls})
-    assert [c["tool"] for c in shown["rca"]] == ["question", "series", "series"]
+    # The UI sees every call inside the batch, with the range it looks at.
+    shown = events.tool_call_event("t", "mcp__rca__batch", {"start": "2021-03-09 16:00", "end": "2021-03-09 16:30",
+                                                            "calls": calls})
+    assert [c["tool"] for c in shown["rca"]] == ["overview", "series", "series"]
+    assert shown["rca"][0]["case"] == "2021-03-09 16:00 → 2021-03-09 16:30"

@@ -3,9 +3,10 @@
 Every tool sees only the query and the telemetry; none of them reveals the
 graded faults. The tools hold no knowledge of what a signal means: raw ones show
 the data, statistical ones rank what departed from normal. Reading meaning into
-metric names and log lines is left to the agent. The normal level comes from the
-hour before the window, or, on Bank, from the same clock time on 2021-03-05 when
-that hour is not loaded. Every tool reads the case's system through the same views.
+metric names and log lines is left to the agent. A tool looks at a time range
+(the case window unless --start/--end give another) and takes the hour before
+that range as the normal level. Every tool reads the case's system through the
+same views, over every prepared day of it, and every component found in its data.
 
   question   the query, the answer space, the tools and how to submit
   overview   business KPIs per minute, log and span volume vs normal      (raw)
@@ -25,7 +26,7 @@ from pathlib import Path
 
 import duckdb
 
-from rca import exclusive_time, hypotheses, microrank, onset, statistical, systems
+from rca import exclusive_time, hypotheses, microrank, onset, systems
 from rca.cases import CST, Case
 from rca.scoring import TIME_FORMAT, Answer, write_predictions
 from rca.telemetry import has_view
@@ -37,11 +38,7 @@ def _hm(ts: float) -> str:
 
 def _reference(con: duckdb.DuckDBPyConnection, case: Case) -> tuple[int, int, str]:
     rows = con.execute("SELECT count(*) FROM metric_app WHERE ts >= ? AND ts < ?", [case.start - 3600, case.start]).fetchone()[0]
-    normal_day = systems.get(case.system).normal_day
-    if rows or normal_day is None:
-        return case.start - 3600, case.start, "the hour before the window" + ("" if rows else " (no business KPIs there)")
-    start, end = statistical.reference_period(case, "normal-day")
-    return start, end, f"{normal_day} (a normal day) around the same clock time"
+    return case.start - 3600, case.start, "the hour before the start" + ("" if rows else " (no business KPIs there)")
 
 
 def question(con: duckdb.DuckDBPyConnection, case: Case, protocol: str = "hypotheses") -> None:
@@ -84,11 +81,22 @@ matches a supported hypothesis and at least one other hypothesis was refuted:
 def overview(con: duckdb.DuckDBPyConnection, case: Case) -> None:
     ref_start, ref_end, ref_name = _reference(con, case)
     scale = (case.end - case.start) / (ref_end - ref_start)
+    print(f"Range: {datetime.fromtimestamp(case.start, CST):%Y-%m-%d %H:%M} to {datetime.fromtimestamp(case.end, CST):%Y-%m-%d %H:%M} (UTC+8)")
     print(f"Normal level: {ref_name}\n")
+
+    print("Components with data in this range:")
+    for view, label in (("metric_container", "metrics"), ("log", "logs"), ("trace", "traces")):
+        if has_view(con, view):
+            names = [r[0] for r in con.execute(
+                f"SELECT DISTINCT cmdb_id FROM {view} WHERE ts >= ? AND ts < ? AND cmdb_id IS NOT NULL ORDER BY 1",
+                [case.start, case.end]).fetchall()]
+            print(f"  {label}: {', '.join(names) if names else 'none'}")
+    print()
 
     ref = con.execute("SELECT avg(sr), avg(mrt), sum(cnt) * ? FROM metric_app WHERE ts >= ? AND ts < ?", [scale, ref_start, ref_end]).fetchone()
     if ref[0] is not None:
-        print(f"Business KPIs, all services (normal: success {ref[0]:.1f}%, mean response {ref[1]:.4g}, {ref[2] / 30:.0f} requests/min)")
+        minutes = (case.end - case.start) / 60
+        print(f"Business KPIs, all services (normal: success {ref[0]:.1f}%, mean response {ref[1]:.4g}, {ref[2] / minutes:.0f} requests/min)")
     print("minute  success%  mean_response  requests")
     for ts, sr, mrt, cnt in con.execute(
         "SELECT ts, avg(sr), avg(mrt), sum(cnt) FROM metric_app WHERE ts >= ? AND ts < ? GROUP BY ts ORDER BY ts",
