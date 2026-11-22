@@ -1,5 +1,7 @@
 """Ingest adapters: each source's files land in the store's four views, and the store describes itself."""
 
+import csv
+import json
 from pathlib import Path
 
 from rca import ingest
@@ -242,3 +244,65 @@ def test_the_core_imports_neither_ingest_nor_openrca():
                 continue
             for name in names:
                 assert not name.startswith("rca") or name.startswith("rca.core"), f"{path} imports {name}"
+
+
+def _otlp_value(v):
+    return {"stringValue": v} if isinstance(v, str) else {"intValue": str(v)}
+
+
+def _resource(service):
+    return {"attributes": [{"key": "service.name", "value": {"stringValue": service}}]}
+
+
+def _span(span_id, name, kind, start_s, ms, **attrs):
+    start = int(start_s * 1e9)
+    return {"traceId": "t1", "spanId": span_id, "name": name, "kind": kind, "startTimeUnixNano": str(start),
+            "endTimeUnixNano": str(start + int(ms * 1e6)), "status": {},
+            "attributes": [{"key": k.replace("_", "."), "value": _otlp_value(v)} for k, v in attrs.items()]}
+
+
+def test_oteldemo_leaves_out_the_fault_injection_plane(tmp_path):
+    """The flag service, the traffic to it and the metrics naming flags are dropped; the rest is kept as is."""
+    from rca.ingest import oteldemo
+
+    t = 1795336200
+    src = tmp_path / "otlp"
+    src.mkdir()
+    traces = {"resourceSpans": [
+        {"resource": _resource("frontend-proxy"), "scopeSpans": [{"spans": [
+            _span("a", "ingress", 2, t, 50, http_url="http://frontend-proxy:8080/api/cart", http_status_code="200"),
+            _span("b", "POST", 2, t, 900, http_url="http://frontend-proxy:8080/flagservice/flagd.evaluation.v1.Service/EventStream"),
+            _span("c", "router flagservice egress", 3, t, 900)]}]},
+        {"resource": _resource("cart"), "scopeSpans": [{"spans": [
+            _span("d", "oteldemo.CartService/GetCart", 2, t, 20),
+            _span("e", "flagd.evaluation.v2.Service/ResolveBoolean", 3, t, 2)]}]},
+        {"resource": _resource("flagd"), "scopeSpans": [{"spans": [
+            _span("f", "flagd.evaluation.v2.Service/ResolveBoolean", 2, t, 1)]}]},
+    ]}
+    gauge = lambda name, attrs: {"name": name, "gauge": {"dataPoints": [
+        {"timeUnixNano": str(t * 10**9), "asDouble": 1.0,
+         "attributes": [{"key": k, "value": {"stringValue": v}} for k, v in attrs.items()]}]}}
+    metrics = {"resourceMetrics": [
+        {"resource": _resource("cart"), "scopeMetrics": [{"metrics": [
+            gauge("process.memory.usage", {}),
+            gauge("feature_flag.evaluation_active_count", {"feature_flag.key": "cartFailure"})]}]},
+        {"resource": _resource("flagd"), "scopeMetrics": [{"metrics": [gauge("process.cpu.time", {})]}]},
+    ]}
+    log = lambda text: {"timeUnixNano": str(t * 10**9), "body": {"stringValue": text}}
+    logs = {"resourceLogs": [{"resource": _resource("frontend-proxy"), "scopeLogs": [{"logRecords": [
+        log('"GET /api/cart HTTP/1.1" 200'), log('"POST /flagservice/flagd.evaluation.v1.Service/ResolveAll HTTP/1.1" 200')]}]}]}
+    for signal, doc in (("traces", traces), ("metrics", metrics), ("logs", logs)):
+        (src / f"{signal}.jsonl").write_text(json.dumps(doc) + "\n")
+    out = tmp_path / "out"
+    w = oteldemo.Writers(out)
+    oteldemo.convert_traces(src, w)
+    oteldemo.convert_metrics(src, w)
+    oteldemo.convert_logs(src, w)
+    w.close()
+    day = next((out / "telemetry").iterdir())
+    read = lambda p: list(csv.DictReader(open(day / p)))
+    assert [r["span_id"] for r in read("trace/trace_span.csv")] == ["a", "d"]
+    assert [r["kpi_name"] for r in read("metric/metric_container.csv")] == ["process.memory.usage"]
+    assert [r["value"] for r in read("log/log_service.csv")] == ['"GET /api/cart HTTP/1.1" 200']
+    # The entry KPI counts the shop's requests only, not the browser asking for flag values.
+    assert [(r["cnt"], r["mrt"]) for r in read("metric/metric_app.csv")] == [("1", "50.000")]

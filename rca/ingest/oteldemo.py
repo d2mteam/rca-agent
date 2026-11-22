@@ -11,11 +11,15 @@ Writes <out>/telemetry/<YYYY_MM_DD>/{metric,trace,log}/*.csv (UTC+8 days):
 - metric/metric_app.csv: requests at the entry per minute, from frontend-proxy's server spans (requests,
   success %, mean duration ms);
 - log/log_service.csv: one log record per row.
+The demo injects its faults through its feature-flag service, so that plane is left out of the telemetry: its own
+spans, metrics and logs, the spans and log lines addressed to it, and OpenFeature's feature_flag.* metrics, which
+name each flag and the variant it is on. An agent then has the symptoms to go by, not the switch that caused them.
 Which faults were injected is not telemetry: rca.openrca.oteldemo turns the injector's labels into cases.
 """
 
 import csv
 import json
+import re
 import sys
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -29,6 +33,17 @@ SKIP_CONTAINERS = {"portainer"}
 PREFIX_OWNER = {"redis.": "valkey-cart", "postgresql.": "astronomy-db", "nginx.": "image-provider",
                 "httpcheck.": "frontend-proxy", "system.": "host", "scrape_": "ad", "up": "ad"}
 DB_TARGET = {"redis": "valkey-cart", "postgresql": "astronomy-db"}
+# The fault-injection plane: the flag service, its UI, the proxy route to it ("flagservice") and OpenFeature's names.
+INJECTION_PLANE = {"flagd", "flagd-ui"}
+PLANE_NAMES = re.compile(r"(?i)\b(flagd|flagd-ui|flagservice)\b|feature_flag|openfeature")
+dropped = defaultdict(int)  # what was left out, by kind, reported at the end
+
+
+def addressed_to_plane(name: str, span_attrs: dict) -> bool:
+    """A span calling or serving the plane: named after it, or with a URL, route or peer that names it. Attributes
+    OpenFeature adds about an evaluation (feature_flag.*) do not make a span part of the plane."""
+    return bool(PLANE_NAMES.search(name)) or any(
+        isinstance(v, str) and PLANE_NAMES.search(v) for k, v in span_attrs.items() if not k.startswith("feature_flag"))
 
 
 def value(v: dict):
@@ -70,8 +85,15 @@ def otlp_lines(directory: Path, signal: str):
         if path.exists():
             with open(path) as f:
                 for line in f:
-                    if line.strip():
-                        yield json.loads(line)
+                    if not line.strip():
+                        continue
+                    try:
+                        doc = json.loads(line)
+                    except json.JSONDecodeError:
+                        if line.endswith("\n"):
+                            raise
+                        break  # the collector is still writing this last line
+                    yield doc
 
 
 def convert_traces(src: Path, w: Writers):
@@ -86,6 +108,9 @@ def convert_traces(src: Path, w: Writers):
                     ms, ts = (end - start) / 1e6, start / 1e9
                     kind, status = int(s.get("kind", 0)), str(s.get("status", {}).get("code", 0))
                     a = attrs(s.get("attributes"))
+                    if service in INJECTION_PLANE or addressed_to_plane(s.get("name", ""), a):
+                        dropped["spans"] += 1
+                        continue
                     target = DB_TARGET.get(a.get("db.system.name") or a.get("db.system")) if kind == 3 else None
                     w.row(ts, "trace/trace_span.csv", header,
                           [start // 1_000_000, service, s["spanId"], s["traceId"], s.get("parentSpanId") or "",
@@ -118,12 +143,18 @@ def convert_metrics(src: Path, w: Writers):
                     name = m["name"]
                     owner = ra.get("service.name") or ra.get("container.name") or next(
                         (o for p, o in PREFIX_OWNER.items() if name.startswith(p)), "host")
+                    if owner in INJECTION_PLANE:
+                        dropped["metric points"] += sum(len(m[k].get("dataPoints", [])) for k in m if isinstance(m[k], dict))
+                        continue
                     kind = next(k for k in ("gauge", "sum", "histogram", "exponentialHistogram", "summary") if k in m)
                     body = m[kind]
                     cumulative = body.get("aggregationTemporality") == 2
                     for dp in body.get("dataPoints", []):
                         ts = int(dp["timeUnixNano"]) / 1e9
                         key = series_name(name, attrs(dp.get("attributes")))
+                        if PLANE_NAMES.search(key):
+                            dropped["metric points"] += 1
+                            continue
                         if kind in ("histogram", "exponentialHistogram", "summary"):
                             count, total = float(dp.get("count", 0)), float(dp.get("sum", 0) or 0)
                             if cumulative:
@@ -157,6 +188,9 @@ def convert_logs(src: Path, w: Writers):
                     ts = int(r.get("timeUnixNano") or r.get("observedTimeUnixNano")) / 1e9
                     body = r.get("body", {})
                     text = value(body) if not isinstance(value(body), (dict, list)) else json.dumps(value(body))
+                    if service in INJECTION_PLANE or PLANE_NAMES.search(str(text)):
+                        dropped["log lines"] += 1
+                        continue
                     n += 1
                     w.row(ts, "log/log_service.csv", header,
                           [f"l{n}", int(ts), service, r.get("severityText") or "log", str(text)[:1000]])
@@ -200,6 +234,7 @@ def main():
         convert_logs(src, w)
     finally:
         w.close()
+    print("left out, as the fault-injection plane: " + ", ".join(f"{n:,} {k}" for k, n in dropped.items()), file=sys.stderr)
 
 
 if __name__ == "__main__":
