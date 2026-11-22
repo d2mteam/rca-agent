@@ -744,6 +744,7 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "duckdb" },
+    { name = "numpy" },
 ]
 
 [package.dev-dependencies]
@@ -758,7 +759,10 @@ ui = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "duckdb", specifier = ">=1.2" }]
+requires-dist = [
+    { name = "duckdb", specifier = ">=1.2" },
+    { name = "numpy", specifier = ">=2.0" },
+]
 
 [package.metadata.requires-dev]
 baro = [{ name = "fse-baro", specifier = ">=0.2.2" }]
