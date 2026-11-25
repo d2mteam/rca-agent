@@ -234,6 +234,9 @@ def test_claude_code_command_has_no_builtin_tools():
     assert "--strict-mcp-config" in command and command[command.index("--allowedTools") + 1] == "mcp__rca"
     server = json.loads(command[command.index("--mcp-config") + 1])["mcpServers"]["rca"]
     assert server["args"] == ["-m", "rca.ui.mcp_tools"] and json.loads(server["env"]["RCA_UI_TASK"]) == task
+    assert "--effort" not in command  # the CLI's default unless an effort is set
+    command, _ = agents.Run("claude_code", task, "prompt", None, None).command(settings.DEFAULTS | {"claude_code_effort": "high"})
+    assert command[command.index("--effort") + 1] == "high"
 
 
 def test_mcp_server_lists_and_calls_the_tools():

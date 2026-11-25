@@ -121,6 +121,8 @@ class Run(threading.Thread):
                    "--model", model, "--permission-mode", "dontAsk", "--setting-sources", "", "--no-session-persistence",
                    "--tools", "", "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {"rca": server}}),
                    "--allowedTools", "mcp__rca"]
+        if settings.get("claude_code_effort", "").strip():
+            command += ["--effort", settings["claude_code_effort"].strip()]
         # Keep the login (CLAUDE_CONFIG_DIR) but drop API credentials and the variables of any Claude Code session the
         # server itself was started from, so each run is its own session.
         own = {k: v for k, v in os.environ.items()
