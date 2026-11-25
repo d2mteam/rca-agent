@@ -119,13 +119,12 @@ Mỗi ngày xong, lệnh in ra số dòng của từng bảng. Kết quả nằm
 nào đã có file Parquet thì lệnh bỏ qua, nên chạy lại không mất công. Kho chuẩn bị từ
 trước khi có `store.json` thì chạy lại `prepare` một lần để ghi file này.
 
-OpenTelemetry Demo tự chạy đi qua thêm một bước: file OTLP của collector thành CSV theo
-ngày, file nhãn của bộ tiêm lỗi thành câu hỏi, rồi mới chuẩn bị như trên:
+OpenTelemetry Demo tự chạy có quy trình riêng: dựng demo, gây lỗi theo lịch, rồi biến dữ
+liệu thành case. Toàn bộ quy trình nằm trong [OTEL.md](OTEL.md). Bước tạo case gói trong
+một lệnh:
 
 ```bash
-uv run python -m rca.ingest.oteldemo /mnt/MyData/otel-demo/telemetry data/openrca/OtelDemo
-uv run python -m rca.openrca.oteldemo /mnt/MyData/otel-demo/labels.jsonl data/openrca/OtelDemo
-uv run python -m rca --system OtelDemo prepare
+otel/otel.sh cases
 ```
 
 ### 4.4 Kiểm tra

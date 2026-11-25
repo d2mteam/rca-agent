@@ -1,0 +1,23 @@
+# Collector layer for RCA data collection, loaded after the demo's own config (OTEL_COLLECTOR_CONFIG_EXTRAS).
+# Every signal goes to OTLP-JSON files under /data, a host directory mounted by compose.rca.yaml.
+# The collector replaces exporter lists instead of appending to them: span_metrics stays because the demo's
+# metrics pipeline reads it as a receiver.
+exporters:
+  file/traces:
+    path: /data/traces.jsonl
+    rotation: {max_megabytes: 256, max_days: 30, max_backups: 1000}
+  file/metrics:
+    path: /data/metrics.jsonl
+    rotation: {max_megabytes: 256, max_days: 30, max_backups: 1000}
+  file/logs:
+    path: /data/logs.jsonl
+    rotation: {max_megabytes: 256, max_days: 30, max_backups: 1000}
+
+service:
+  pipelines:
+    traces:
+      exporters: [span_metrics, file/traces]
+    metrics:
+      exporters: [file/metrics]
+    logs:
+      exporters: [file/logs]

@@ -1,0 +1,5 @@
+# Mounts the host directory the collector's file exporters write to (RCA_TELEMETRY_DIR, set by otel/otel.sh).
+services:
+  otel-collector:
+    volumes:
+      - ${RCA_TELEMETRY_DIR}:/data
