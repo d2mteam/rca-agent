@@ -745,34 +745,55 @@ Mọi ví dụ đầu ra dưới đây lấy từ câu hỏi bank-114 ở mục 
 
 #### `overview <câu hỏi>`: người dùng có bị ảnh hưởng không, từ phút nào?
 
-- **Nhận vào:** `metric_app`, `log` và `trace`, của 30 phút cần điều tra và của
-  lúc bình thường.
+- **Nhận vào:** `metric_app`, `log`, `trace` và `metric_container`, của khoảng cần điều
+  tra và của giờ trước đó.
 - **Làm gì:**
   - gộp mọi service lại theo từng phút: tỉ lệ thành công và thời gian phản hồi
     lấy trung bình, số request lấy tổng;
-  - đếm số dòng log theo từng máy và từng loại log;
-  - đếm số span và thời lượng trung bình theo từng máy;
-  - quy số đếm lúc bình thường về cùng độ dài 30 phút, để so trực tiếp được.
-- **Trả ra:** ba bảng. Hai bảng đầu trông như sau:
+  - liệt kê máy có metric hoặc log mà không có span (trace không phủ tới), và máy
+    có span ở giờ trước mà trong khoảng này mất hẳn;
+  - tóm tắt RED của từng máy (xem `red` bên dưới): chuỗi nào tăng hay tụt, từ phút
+    nào đến phút nào, từ mức nào đến mức nào.
+- **Trả ra:** bảng KPI từng phút, phần độ phủ trace và phần tóm tắt RED. Ví dụ câu
+  bank-025 (apache01 lỗi mạng lúc 21:07):
 
 ```text
-Business KPIs, all services (normal: success 99.4%, mean response 997.4, 1938 requests/min)
-minute  success%  mean_response  requests
-16:20     100.0          640.1      1829
-16:21     100.0           1070      1674
-16:22     100.0            672      1809
-16:23     100.0           2139      1723
-16:24      98.7           9057      1419
-16:25     100.0           5801      1448
-...
-Log lines per component and log (window vs normal, scaled to the window length)
-  Tomcat01  gc                          22  normal        24
-  Tomcat02  gc                         287  normal        22
+Trace coverage (tools built on traces - calls, exclusive, traces, onset's callers - cannot see the rest):
+  metrics or logs but no spans in this range: Mysql01, Mysql02, Redis01, Redis02, apache01, apache02
+  spans in the hour before but none in this range: none
+
+RED per component (rate, errors, duration per minute, from its logs and spans): ...
+  component  signal                               normal    range  changes
+  apache01   lines/min apache_access_log             410      321  ↓ 21:07-21:15 370 -> 4
+  apache02   lines/min apache_access_log             445      434  ↑ 21:07-21:11 397 -> 720
 ...
 ```
 
-Đọc bảng này: từ 16:21, thời gian phản hồi bắt đầu tăng, đỉnh là 9 057 ms lúc
-16:24. Máy Tomcat02 ghi 287 dòng log GC, trong khi bình thường chỉ 22 dòng.
+Đọc bảng này: apache không có span nên các công cụ dựa trên trace không thấy nó.
+Nhưng access log cho thấy từ 21:07 apache01 gần như ngừng phục vụ, và apache02 nhận
+phần tải đó.
+
+#### `red <câu hỏi> [--component MÁY]`: lưu lượng, lỗi và độ trễ của từng máy theo phút
+
+Phương pháp RED (Tom Wilkie, 2015) xem mỗi dịch vụ qua ba thứ: lượng request
+(Rate), lỗi (Errors) và độ trễ (Duration). Trace chỉ phủ một phần hệ thống: web
+server, database hay cache thường chỉ có log và metric. Công cụ này lấy RED từ bất
+cứ thứ gì máy đó để lại:
+
+- số dòng log mỗi phút, cho từng loại log;
+- số dòng có mã HTTP 5xx, với những log có ghi mã trạng thái (access log). Đây là
+  chỗ duy nhất công cụ đọc nghĩa trong log, và đó là nghĩa của chính HTTP;
+- số span mỗi phút, số span lỗi (khi dữ liệu có ghi, như OTel Demo), thời lượng span
+  trung bình;
+- với mỗi điểm vào của hệ thống: số request, % lỗi, thời gian phản hồi.
+
+Phút nằm trong một đợt tăng hay tụt được đánh dấu ↑/↓. Phép kiểm là phép của `onset`
+(so với 15 phút trước đó), nhưng xét cả hai chiều, vì lưu lượng tụt cũng là thay đổi.
+Ngoài ra, một chuỗi đếm tụt về 0 cũng tính là tụt (máy "im lặng"), khi xác suất có
+nhiều phút 0 liên tiếp như vậy ở mức bình thường nhỏ hơn 1/1000 (Poisson). Lý do:
+chuỗi có số đếm nhỏ, ví dụ khoảng 5 mỗi phút, mà tụt về 0 thì chỉ lệch chưa tới 2 độ
+lệch chuẩn. Thời gian phản hồi ghi trong dòng log không có vị trí chuẩn, nên không
+được tự đọc; dùng `logs --value`.
 
 #### `calls <câu hỏi>`: lời gọi giữa hai máy nào bị chậm đi hay ít đi?
 
@@ -806,11 +827,14 @@ Tomcat-MEMORY_7441-MEMORY_JVMMemoryUsedPercent (normal mean 33.20 std 6.23)
 
 Metric này chỉ có một giá trị mỗi 5 phút.
 
-#### `logs <câu hỏi> <máy> [--grep CHỮ]`: máy đó ghi log gì?
+#### `logs <câu hỏi> <máy> [--grep CHỮ] [--value REGEX]`: máy đó ghi log gì?
 
 - **Nhận vào:** `log` của một máy; chỉ giữ các dòng chứa `CHỮ` nếu có `--grep`.
 - **Trả ra:** số dòng log mỗi phút theo từng loại log, và vài dòng mẫu (mặc định
-  10 dòng).
+  10 dòng). Với `--value`, agent chỉ ra một con số trong dòng log (nhóm đầu tiên
+  của REGEX), ví dụ thời gian phản hồi, và công cụ trả trung vị và p95 của con số
+  đó theo từng phút, kèm mức của giờ trước. Agent tự quyết con số đó là gì, công cụ
+  chỉ tính.
 
 ```text
   gc: 16:00=1 16:01=1 ... 16:21=1 16:23=36 16:24=56 16:25=53 16:26=50 16:27=51 16:28=24 16:29=2
@@ -939,7 +963,11 @@ máy gây lỗi, X phải bất thường **trước** các máy gọi tới X.
      Thời điểm bắt đầu được lùi về các giá trị moderate ngay trước đó.
   4. Tìm các máy gọi tới máy này (từ trace), và làm như trên với thời lượng span
      của chúng.
-- **Trả ra:** các chuỗi bất thường xếp theo thời điểm bắt đầu, rồi các máy gọi tới
+  5. Xét thêm lưu lượng RED của máy (số dòng log, dòng 5xx, số span, span lỗi mỗi
+     phút), cả chiều tăng lẫn chiều tụt (`↓`). Metric vẫn chỉ xét chiều tăng, như
+     OpenRCA 2.0.
+- **Trả ra:** các chuỗi bất thường xếp theo thời điểm bắt đầu, một mục riêng cho lưu
+  lượng của máy, rồi các máy gọi tới
   kèm thời điểm chúng bắt đầu bất thường. Máy gọi nào bất thường sớm hơn quá 60
   giây bị đánh dấu `(before ...)`, vì điều đó trái với giả thuyết.
 
@@ -1280,6 +1308,8 @@ repo chuyển sang bài toán RCA trên OpenRCA.
 | Agent hay chốt ngay thứ được công cụ xếp đầu, không cân nhắc khả năng khác. | Thêm vòng giả thuyết: `submit` từ chối nếu chưa có một giả thuyết khác bị bác. Trên 30 câu: 15/30 → 19/30. |
 | Agent không biết mức bình thường của hệ thống, nên coi nhiễu thường ngày là lỗi. | Thêm hồ sơ hệ thống, do một agent khác viết từ các khoảng thời gian không có sự cố. Trên 30 câu: 19/30 → 23/30 (5 câu thành đúng, 1 câu thành sai). |
 | Hồ sơ Telecom ban đầu gọi một số đợt bất thường trong các cửa sổ "khỏe" là "dao động bình thường". Có một cửa sổ (31/5, 01:18) thời gian phản hồi lên khoảng 22 giây, nhiều khả năng là sự cố thật nhưng không được gán nhãn. | Sửa câu đó trong hồ sơ thành: không biết đó là sự cố không gán nhãn hay hành vi bình thường. |
+| Agent chỉ đi theo tín hiệu nổi bật nhất. Máy không có trace (apache, Mysql, Redis) không bao giờ hiện trong các bảng xếp hạng, nên cả 4 câu lỗi ở apache đều trượt ở mọi model, dù access log của apache lỗi tụt rõ đúng lúc lỗi. | Ngày 25/11, thêm `red` và phần độ phủ trace, phần tóm tắt RED trong `overview`, lưu lượng hai chiều trong `onset`. Mô tả mỗi công cụ ghi thêm điều nó không thấy được. Đưa lượng log vào BARO đã được thử nhưng không giúp gì, vì IQR làm metric gần như hằng số có điểm cao hơn hẳn. Chưa đo trên các câu held-out. |
+| Agent gọi công cụ tràn lan, không nói gọi để làm gì, và không có quy trình. | Ngày 25/11, prompt có thêm quy trình 6 bước theo chương "Effective Troubleshooting" của sách Google SRE, cùng RED và USE. Đó là phương pháp, không ép thứ tự gọi. Mỗi lần gọi công cụ phải có `previous`, `hypothesis` và `expect`, thiếu thì công cụ không chạy. Điều tra kết thúc bằng `conclude`, phải có cả ứng viên đã loại lẫn bất thường có từ trước; trả lời mà chưa có `conclude` thì bị gửi lại, tối đa 2 lần. Chưa đo trên các câu held-out. |
 
 #### Về cách đánh giá
 

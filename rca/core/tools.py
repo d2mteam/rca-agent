@@ -5,10 +5,11 @@ signal means either: raw ones show the data, statistical ones rank what departed
 metric names and log lines is left to the agent. A tool takes the hour before the range as the normal level and
 reads every day in the store and every component found in its data. Times are shown on the store's clock.
 
-  overview   business KPIs per minute, log and span volume vs normal      (raw)
+  overview   business KPIs per minute, trace coverage, RED changes per component   (raw)
+  red        rate, errors, duration of every component minute by minute, from logs and traces   (raw)
   calls      caller -> callee pairs seen in the traces, vs normal          (raw)
   series     KPIs of one component minute by minute                        (raw)
-  logs       log lines of one component, optionally grepped, per minute   (raw)
+  logs       log lines of one component, optionally grepped, per minute, or a number they carry   (raw)
   baro       metric series ranked by BARO (BOCPD + RobustScorer)   (statistical)
   exclusive  exclusive-time rises per component, from the traces   (statistical)
   traces     MicroRank ranking of traced components               (statistical)
@@ -19,7 +20,7 @@ from datetime import datetime
 
 import duckdb
 
-from rca.core import exclusive_time, microrank, onset
+from rca.core import exclusive_time, microrank, onset, red
 from rca.core.store import Store, Window, has_view
 
 
@@ -64,24 +65,70 @@ def overview(store: Store, window: Window) -> None:
     ).fetchall():
         print(f"{hm(ts)}   {sr:7.1f}  {mrt:13.4g}  {cnt:8d}")
 
-    if has_view(con, "log"):
-        print("\nLog lines per component and log (window vs normal, scaled to the window length)")
-        for cmdb, name, now, normal in con.execute(
-            """SELECT cmdb_id, log_name, count(*) FILTER (WHERE ts >= ?) AS now, count(*) FILTER (WHERE ts < ?) * ? AS normal
-               FROM log WHERE (ts >= ? AND ts < ?) OR (ts >= ? AND ts < ?) GROUP BY ALL ORDER BY cmdb_id, log_name""",
-            [window.start, window.start, scale, window.start, window.end, ref_start, ref_end],
-        ).fetchall():
-            print(f"  {cmdb:9} {name:22} {now:7d}  normal {normal:9.0f}")
+    _coverage(store, window)
+    _red_summary(store, window)
 
-    print("\nSpans per component (window vs normal; mean duration ms)")
-    for cmdb, now, normal, d_now, d_normal in con.execute(
-        """SELECT cmdb_id, count(*) FILTER (WHERE ts >= ?), count(*) FILTER (WHERE ts < ?) * ?,
-                  avg(duration) FILTER (WHERE ts >= ?), avg(duration) FILTER (WHERE ts < ?)
-           FROM trace WHERE ((ts >= ? AND ts < ?) OR (ts >= ? AND ts < ?)) AND cmdb_id IS NOT NULL
-           GROUP BY ALL ORDER BY cmdb_id""",
-        [window.start, window.start, scale, window.start, window.start, window.start, window.end, ref_start, ref_end],
-    ).fetchall():
-        print(f"  {cmdb:9} {now:7d}  normal {normal:9.0f}   duration {d_now or 0:8.1f}  normal {d_normal or 0:8.1f}")
+
+def _coverage(store: Store, window: Window) -> None:
+    """Which components the traces do not cover, in the range or since the hour before."""
+    con = store.con
+    if not has_view(con, "trace"):
+        print("\nNo traces in this system: every component is read from its metrics and logs.")
+        return
+    def names(view: str, start: int, end: int) -> set[str]:
+        if not has_view(con, view):
+            return set()
+        return {r[0] for r in con.execute(f"SELECT DISTINCT cmdb_id FROM {view} WHERE ts >= ? AND ts < ? AND cmdb_id IS NOT NULL",
+                                          [start, end]).fetchall()}
+    traced = names("trace", window.start, window.end)
+    seen = names("metric_container", window.start, window.end) | names("log", window.start, window.end)
+    stopped = names("trace", window.start - 3600, window.start) - traced
+    print("\nTrace coverage (tools built on traces - calls, exclusive, traces, onset's callers - cannot see the rest):")
+    print(f"  metrics or logs but no spans in this range: {', '.join(sorted(seen - traced)) or 'none'}")
+    print(f"  spans in the hour before but none in this range: {', '.join(sorted(stopped)) or 'none'}")
+
+
+def _num(x: float | None) -> str:
+    return "-" if x is None else f"{x:.0f}" if abs(x) >= 100 or float(x).is_integer() else f"{x:.3g}"
+
+
+def _run(store: Store, d: onset.Deviation) -> str:
+    hm = _clock(store)
+    return f"{'↑' if d.direction > 0 else '↓'} {hm(d.onset)}-{hm(d.last)} {_num(d.baseline)} -> {_num(d.peak)}"
+
+
+def _red_summary(store: Store, window: Window) -> None:
+    found = [c for c in red.changes(store.con, window) if not c.series.component.startswith("service ")]
+    if not found:
+        return
+    print("\nRED per component (rate, errors, duration per minute, from its logs and spans): rises and drops against")
+    print("the 15 minutes before; normal = median of the hour before. `red` shows every minute.")
+    print(f"  {'component':10} {'signal':34} {'normal':>8} {'range':>8}  changes")
+    for c in (c for c in found if c.runs):
+        print(f"  {c.series.component:10} {c.series.signal:34} {_num(c.normal):>8} {_num(c.mean):>8}  "
+              + "; ".join(_run(store, d) for d in c.runs))
+    quiet = [c.series.name for c in found if not c.runs]
+    if quiet:
+        print("  no change: " + ", ".join(quiet))
+
+
+def red_table(store: Store, window: Window, component: str | None) -> None:
+    hm = _clock(store)
+    found = red.changes(store.con, window, component)
+    if not found:
+        print(f"No logs or spans{f' of {component}' if component else ''} in this range.")
+        return
+    print("RED minute by minute: log lines, 5xx lines (logs carrying an HTTP status), spans, error spans, mean span ms;")
+    print("`service` rows are the business entry points. ↑/↓ marks the minutes of a rise or drop against the 15 minutes")
+    print("before; normal = median of the hour before.")
+    for c in sorted(found, key=lambda c: (c.series.component, c.series.signal)):
+        marks = {}
+        for d in c.runs:
+            for t, _ in c.series.points:
+                if d.onset <= t <= d.last:
+                    marks[t] = "↑" if d.direction > 0 else "↓"
+        cells = " ".join(f"{hm(t)}={_num(v)}{marks.get(t, '')}" for t, v in c.series.points if t >= window.start)
+        print(f"\n{c.series.component} {c.series.signal} (normal {_num(c.normal)})\n  {cells}")
 
 
 def calls(store: Store, window: Window) -> None:
@@ -182,16 +229,28 @@ def onsets(store: Store, window: Window, component: str, pattern: str | None, to
     print(f"Deviations of {component}{f' (series containing {pattern!r})' if pattern else ''}: 2+ consecutive samples above")
     print("warning against the 15 samples before (percentile levels if the baseline sits on one value,")
     print("z levels otherwise), onset moved back over the moderate samples just before. Counters are")
-    print("tested on their differences. Sorted by onset.\n")
+    print("tested on their differences. Metrics are tested for rises; its RED traffic (log lines, spans) for rises")
+    print("and drops (↓, peak = the lowest value). Sorted by onset.\n")
     found = onset.deviations(con, window, component, pattern)
+    traffic = [d for d in found if d.series.endswith("(RED)")]
+    metrics = [d for d in found if d not in traffic]
+
+    def show(d: onset.Deviation) -> None:
+        print(f"{hm(d.onset)}  {d.samples:7d}  {onset.LEVELS[d.level] + ('↓' if d.direction < 0 else ''):8}  "
+              f"{d.baseline:12.4g} -> {d.peak:12.4g}  {d.series}{' (differences)' if d.differenced else ''}")
+
     print(f"{'onset':5}  {'samples':>7}  {'level':8}  {'baseline':>12} -> {'peak':>12}  series")
-    for d in found[:top]:
-        print(f"{hm(d.onset)}  {d.samples:7d}  {onset.LEVELS[d.level]:8}  {d.baseline:12.4g} -> {d.peak:12.4g}  "
-              f"{d.series}{' (differences)' if d.differenced else ''}")
-    if not found:
+    for d in metrics[:top]:
+        show(d)
+    if not metrics:
+        print("no deviation of its metrics or trace times")
+    elif len(metrics) > top:
+        print(f"... {len(metrics) - top} more; narrow with --pattern")
+    print("\nIts traffic (RED: log lines, 5xx lines, spans, error spans per minute), rises and drops:")
+    for d in traffic:
+        show(d)
+    if not traffic:
         print("no deviation")
-    elif len(found) > top:
-        print(f"... {len(found) - top} more; narrow with --pattern")
     first = found[0].onset if found else None
     print(f"\nComponents calling {component} (from the traces), by hops, and when their span duration deviated:")
     rows = onset.caller_onsets(con, window, component)
@@ -205,10 +264,13 @@ def onsets(store: Store, window: Window, component: str, pattern: str | None, to
         print("  none in the traces")
 
 
-def logs(store: Store, window: Window, component: str, grep: str | None, samples: int) -> None:
+def logs(store: Store, window: Window, component: str, grep: str | None, samples: int, value: str | None = None) -> None:
     con, hm = store.con, _clock(store)
     if not has_view(con, "log"):
         print(f"{store.name} has no logs.")
+        return
+    if value:
+        log_values(store, window, component, grep, value)
         return
     pattern = f"%{grep}%" if grep else "%"
     print(f"Log lines of {component}{f' containing {grep!r}' if grep else ''} per minute:")
@@ -230,3 +292,32 @@ def logs(store: Store, window: Window, component: str, grep: str | None, samples
         [component, pattern, window.start, window.end],
     ).fetchall():
         print(f"  {hm(ts)} [{name}] {value[:220]}")
+
+
+def log_values(store: Store, window: Window, component: str, grep: str | None, regex: str) -> None:
+    """A number the log lines carry (the regex's first group, or its whole match), per minute: median and p95."""
+    import re
+
+    con, hm = store.con, _clock(store)
+    try:
+        groups = re.compile(regex).groups
+    except re.error as e:
+        raise SystemExit(f"--value {regex!r} is not a regular expression: {e}")
+    regex = regex if groups else f"({regex})"
+    pattern = f"%{grep}%" if grep else "%"
+    query = f"""SELECT CAST(floor(ts / 60) * 60 AS BIGINT) AS m, count(*), median(x), quantile_cont(x, 0.95)
+               FROM (SELECT ts, TRY_CAST(regexp_extract(value, ?, 1) AS DOUBLE) AS x FROM log
+                     WHERE cmdb_id = ? AND value ILIKE ? AND ts >= ? AND ts < ?) WHERE x IS NOT NULL"""
+    overall = query.replace("CAST(floor(ts / 60) * 60 AS BIGINT) AS m, ", "", 1)
+    try:
+        normal = con.execute(overall, [regex, component, pattern, window.start - 3600, window.start]).fetchone()
+        rows = con.execute(query + " GROUP BY m ORDER BY m", [regex, component, pattern, window.start, window.end]).fetchall()
+    except duckdb.Error as e:
+        raise SystemExit(f"--value {regex!r}: {e}")
+    print(f"Number captured by {regex!r} in log lines of {component}{f' containing {grep!r}' if grep else ''}, per minute:")
+    if normal and normal[0]:
+        print(f"normal (the hour before): {normal[0]} lines, median {float(normal[1]):.4g}, p95 {float(normal[2]):.4g}")
+    if not rows:
+        print("no line in the range carries a number there")
+    for m, n, med, p95 in rows:
+        print(f"  {hm(m)}  lines {n:6d}  median {float(med):12.4g}  p95 {float(p95):12.4g}")

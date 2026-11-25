@@ -76,10 +76,12 @@ export function toolNames(call) {
 // What each tool is for, in plain Vietnamese, shown on every tool step.
 export const TOOL_INFO = {
   question: "đọc đề bài: khoảng thời gian, danh sách máy và lý do được phép trả lời, danh sách công cụ",
-  overview: "xem tổng quan: KPI nghiệp vụ từng phút (tỉ lệ thành công, thời gian phản hồi, số request), số log và số span của từng máy so với lúc bình thường",
+  overview: "xem tổng quan: KPI nghiệp vụ từng phút, máy nào trace không phủ tới, và chỗ lệch RED (lưu lượng, lỗi, độ trễ) của từng máy",
+  red: "RED: lưu lượng, lỗi, độ trễ của từng máy theo từng phút, lấy từ log và span (cả máy không có trace)",
+  conclude: "kết luận: nguyên nhân, chuỗi nhân quả, bằng chứng, ứng viên đã loại, bất thường có từ trước, điểm chưa chắc",
   calls: "xem các cặp máy gọi nhau (từ trace): số lời gọi và thời gian gọi so với lúc bình thường",
   series: "xem giá trị từng phút của một metric trên một máy",
-  logs: "xem log của một máy: số dòng mỗi phút và vài dòng mẫu",
+  logs: "xem log của một máy: số dòng mỗi phút và vài dòng mẫu, hoặc một con số trong dòng log (--value) theo phút",
   baro: "BARO: tìm thời điểm hệ thống đổi trạng thái, rồi xếp hạng metric lệch mạnh nhất",
   exclusive: "exclusive time: máy nào tự xử lý chậm đi, hay mạng vào máy nào chậm đi",
   traces: "MicroRank: máy nào hay có mặt trong các request bất thường",
@@ -121,7 +123,8 @@ export function describeCall(c) {
   const o = options(argv(c));
   switch (c.tool) {
     case "series": return `metric chứa '${o._[1] ?? ""}' của ${o._[0] ?? "?"}`;
-    case "logs": return `log của ${o._[0] ?? "?"}${o.grep ? ` có chứa '${o.grep}'` : ""}`;
+    case "logs": return `log của ${o._[0] ?? "?"}${o.grep ? ` có chứa '${o.grep}'` : ""}${o.value ? `, con số khớp '${o.value}'` : ""}`;
+    case "red": return o.component ? `RED của ${o.component}` : "RED của mọi máy";
     case "onset": return `thời điểm bắt đầu lệch của ${o._[0] ?? "?"}${o.pattern ? ` (chuỗi chứa '${o.pattern}')` : ""}`;
     case "baro": return o.component ? `chỉ các metric của ${o.component}` : `${o.top ?? 20} chuỗi lệch mạnh nhất`;
     default: return "";

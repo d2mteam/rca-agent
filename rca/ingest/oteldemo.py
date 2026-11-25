@@ -220,8 +220,8 @@ SOURCES = {
     ),
 }
 
-# Client and producer spans call another component.
-LAYOUT = Layout(SOURCES, {"trace": "*, kind IN (3, 4) AS is_call"}, 480)
+# Client and producer spans call another component; OTLP status code 2 is STATUS_CODE_ERROR.
+LAYOUT = Layout(SOURCES, {"trace": "*, kind IN (3, 4) AS is_call, status = '2' AS error"}, 480)
 
 
 def main():

@@ -183,8 +183,10 @@ def _run_tool(args: argparse.Namespace, st: store.Store, window: Window) -> None
         tools.series(st, window, args.component, args.kpi)
     elif args.tool == "traces":
         tools.traces(st, window)
+    elif args.tool == "red":
+        tools.red_table(st, window, args.component)
     else:
-        tools.logs(st, window, args.component, args.grep, args.samples)
+        tools.logs(st, window, args.component, args.grep, args.samples, args.value)
 
 
 def cmd_inspect(args: argparse.Namespace) -> None:
@@ -263,10 +265,14 @@ def _add_tools(kinds, case: bool) -> None:
     p = add("series")
     p.add_argument("component")
     p.add_argument("kpi", help="substring of the KPI name; \"\" lists every KPI")
+    p = add("red")
+    p.add_argument("--component", help="only this component's series")
     p = add("logs")
     p.add_argument("component")
     p.add_argument("--grep", help="only lines containing this text")
     p.add_argument("--samples", type=int, default=10)
+    p.add_argument("--value", help="a regular expression whose first group (or whole match) is a number in the "
+                                   "lines: its median and p95 per minute instead of the lines")
 
 
 def main() -> None:

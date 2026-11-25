@@ -8,8 +8,10 @@ once in rca.ui.toolspec and offered in two ways:
 - api: the Anthropic SDK against the configured provider (Anthropic or an Anthropic-compatible base URL), a tool-use
   loop over the same tools.
 
-A case runs in two steps within one session. First the agent gets the question as text and the tools, investigates
-as it sees fit and answers in its own words; it is not told how it will be scored. Then it is asked to restate that
+A case runs in two steps within one session. First the agent gets the question as text, the tools and a short
+troubleshooting method (PROMPT: SRE troubleshooting with RED and USE); every tool call says what it tests, and the
+investigation ends with a conclude call before the agent answers in its own words (an answer given without one is
+sent back, at most MAX_REMINDERS times). It is not told how it will be scored. Then it is asked to restate that
 answer in the scorer's format (rca.openrca.answer_format), and the restated answer is recorded.
 """
 
@@ -35,7 +37,29 @@ PROMPT = """You are investigating an incident in a software system.
 {question}
 
 You have tools to read this system's telemetry (metrics, logs, traces) and to run analyses on it; each tool's \
-description says what it does. Investigate as you see fit, then give your answer."""
+description says what it shows and what it cannot see.
+
+Work the way SRE teams troubleshoot (the Google SRE book's "Effective Troubleshooting", with the RED and USE \
+methods). The steps are a method, not a fixed order of calls: repeat, skip or go back as the evidence requires.
+1. Triage: what is the symptom, how large, and since when? Which components do the traces not cover? Those have \
+to be read from their own logs and metrics.
+2. Examine top-down (RED): for each component on the request path, those without traces included, its request \
+rate, errors and duration. Look for where the change starts: the component whose own behaviour changed first, \
+rather than those that only reflect it.
+3. Examine bottom-up (USE): on a suspected component, the utilisation, saturation and errors of its CPU, memory, \
+disk and network.
+4. Diagnose: write down at least two candidate causes that could explain what you have seen.
+5. Test: choose each tool call to tell the candidates apart. With every call say what the previous result showed, \
+what this call tests, and what result would support or rule out the candidate. Check that a cause starts before \
+its symptom, and whether an anomaly was already there before the incident.
+6. Conclude: call conclude with the cause, the chain from cause to symptom with times, the evidence, the candidates \
+you ruled out and why, the anomalies that predate the incident, and what remains uncertain. Then give your answer."""
+
+# Sent when an investigation ends without calling conclude; the run goes on to the answer after MAX_REMINDERS.
+CONCLUDE_FIRST = ("Before answering, call conclude: the cause, the chain from cause to symptom with times, the "
+                  "evidence, the candidates you ruled out and why, the anomalies already present before the incident "
+                  "(or what you checked to find none), and what remains uncertain. Then write your answer.")
+MAX_REMINDERS = 2
 
 VIETNAMESE = "\n\nWrite your final answer in Vietnamese."
 
@@ -65,9 +89,19 @@ class Run(threading.Thread):
     def __init__(self, backend: str, task: dict, prompt: str, emit, finish, record=None):
         super().__init__(daemon=True)
         self.backend, self.task, self.prompt = backend, task, prompt
-        self.emit, self.finish, self.record = emit, finish, record
+        self._emit, self.finish, self.record = emit, finish, record
         self.stopped = threading.Event()
         self.process: subprocess.Popen | None = None
+        self.calls: dict[str, str] = {}  # tool call id -> tool name, to see whether conclude went through
+        self.concluded, self.reminders = False, 0
+
+    def emit(self, event: dict) -> None:
+        """Pass an event on, noting a conclude call that the tool accepted (every backend emits through here)."""
+        if event.get("kind") == "tool_call":
+            self.calls[event.get("id")] = event.get("name", "")
+        elif event.get("kind") == "tool_result" and not event.get("is_error") and self.calls.get(event.get("id")) == "conclude":
+            self.concluded = True
+        self._emit(event)
 
     def stop(self):
         self.stopped.set()
@@ -97,6 +131,10 @@ class Run(threading.Thread):
         if self.task["mode"] != "case" or self.record is None:
             return "over", None
         system = self.task["system"]
+        if stage == "investigate" and not self.concluded and self.reminders < MAX_REMINDERS:
+            self.reminders += 1
+            self.emit({"kind": "phase", "phase": "conclude", "text": CONCLUDE_FIRST})
+            return "investigate", CONCLUDE_FIRST
         if stage == "investigate":
             message = answer_format.request(system)
             self.emit({"kind": "phase", "phase": "format", "text": message})
@@ -229,7 +267,7 @@ class Run(threading.Thread):
                 messages[-1]["content"] = [*messages[-1]["content"], {"type": "text", "text": message}]
             else:
                 messages.append({"role": "user", "content": message})
-            budget = FORMAT_CALLS
+            budget = FORMAT_CALLS * 2 if stage == "investigate" else FORMAT_CALLS  # concluding may take a check or two
         self.emit({"kind": "done", "status": status, "duration_ms": int(1000 * (time.time() - began)),
                    "turns": turns, "usage": usage})
         return status

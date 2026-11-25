@@ -97,9 +97,11 @@ def tool_call_event(call_id: str, name: str, args: dict) -> dict:
     from rca.ui import toolspec
 
     name = name.removeprefix("mcp__rca__")
-    shown = ", ".join(f"{k}={v!r}" for k, v in args.items())
-    return {"kind": "tool_call", "id": call_id, "name": name, "command": f"{name}({shown})", "input": args,
-            "rca": toolspec.ui_call(name, args)}
+    why = {k: args[k] for k in toolspec.WHY if k in args}  # shown apart from the command
+    shown = ", ".join(f"{k}={v!r}" for k, v in args.items() if k not in why)
+    event = {"kind": "tool_call", "id": call_id, "name": name, "command": f"{name}({shown})", "input": args,
+             "rca": toolspec.ui_call(name, args)}
+    return event | ({"why": why} if why else {})
 
 
 def _text(content) -> str:

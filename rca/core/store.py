@@ -7,7 +7,8 @@ A store is a directory holding store.json and Parquet files <day>/<view>.parquet
 and `cmdb_id`, the component a row belongs to:
   trace             ts, cmdb_id, parent_id, span_id, trace_id, duration (ms), is_call, call_target, ...
                     `is_call` marks a span that calls another component; `call_target` names the component called
-                    when the callee leaves no span of its own (a database)
+                    when the callee leaves no span of its own (a database); an optional boolean `error` marks a
+                    span that ended in error, when the source records it
   log               ts, log_id, cmdb_id, log_name, value                          (a system may have no logs)
   metric_container  ts, cmdb_id, kpi_name, value                                  one row per sample of a KPI
   metric_app        ts, tc, sr, mrt, cnt                                          requests at the system's entry,

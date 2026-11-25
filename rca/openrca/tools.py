@@ -27,12 +27,14 @@ def question(con: duckdb.DuckDBPyConnection, case: Case, protocol: str = "hypoth
         print("This system has no logs: the logs tool and the log part of overview are empty.")
     print(f"""
 Tools, all run as python -m rca tool <name> {case.case_id} ...:
-  overview                         business KPIs per minute; log lines and spans per component vs normal
+  overview                         business KPIs per minute; trace coverage; RED changes per component
+  red [--component C]              rate, errors, duration of every component minute by minute (logs and spans)
   calls                            caller -> callee pairs in the traces: volume and call duration vs normal
   series <component> <pattern>     KPIs of a component whose name contains <pattern>, minute by minute
                                    (an empty pattern "" lists every KPI name of the component)
-  logs <component> [--grep TEXT] [--samples N]
-                                   log lines per minute and sample lines, optionally only those containing TEXT
+  logs <component> [--grep TEXT] [--samples N] [--value REGEX]
+                                   log lines per minute and sample lines, optionally only those containing TEXT;
+                                   with --value, the number REGEX captures in the lines, median and p95 per minute
   baro [--component C] [--top N]   metric series ranked by BARO: change point, then robust score per series
   exclusive                        rises in exclusive time per component, from the traces
   traces                           MicroRank ranking of traced components

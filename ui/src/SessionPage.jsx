@@ -5,9 +5,35 @@ import { ASKS, STATUS, TOOL_INFO, clock, cstWindow, describeCall, duration, expl
   parseHypotheses, steps, toolNames } from "./util.js";
 
 const TOOL_TONE = {
-  question: "grey", overview: "blue", calls: "cyan", series: "geekblue", logs: "purple", baro: "orange",
-  exclusive: "magenta", traces: "volcano", onset: "gold", hypothesis: "green", submit: "red", Read: "lime",
+  question: "grey", overview: "blue", red: "green", calls: "cyan", series: "geekblue", logs: "purple", baro: "orange",
+  exclusive: "magenta", traces: "volcano", onset: "gold", hypothesis: "green", submit: "red", conclude: "red", Read: "lime",
 };
+
+// Why a call is made: what the last result showed, what this one tests, what would support or rule it out.
+function Why({ why }) {
+  if (!why) return null;
+  return (
+    <div className="hop hop-add">
+      {why.previous && <div className="hop-row"><span className="hop-label">Lần trước cho thấy</span>{why.previous}</div>}
+      {why.hypothesis && <div className="hop-row"><span className="hop-label">Đang kiểm</span>{why.hypothesis}</div>}
+      {why.expect && <div className="hop-row"><span className="hop-label">Kết quả nào ủng hộ / bác bỏ</span>{why.expect}</div>}
+    </div>
+  );
+}
+
+const CONCLUSION = [
+  ["cause", "Nguyên nhân"], ["chain", "Chuỗi nhân quả"], ["evidence", "Bằng chứng"], ["ruled_out", "Ứng viên đã loại"],
+  ["pre_existing", "Bất thường có từ trước"], ["uncertain", "Chưa chắc"],
+];
+
+function Conclusion({ input }) {
+  return (
+    <div className="hop hop-submit">
+      <div className="hop-title">🧾 Kết luận</div>
+      {CONCLUSION.map(([k, label]) => input?.[k] ? <div key={k} className="hop-row"><span className="hop-label">{label}</span>{input[k]}</div> : null)}
+    </div>
+  );
+}
 
 function HypothesisOps({ ops, output }) {
   // `hypothesis add` prints "hypothesis #N added" once per call, in order.
@@ -70,7 +96,13 @@ function ToolCard({ step, n }) {
         {isRead && step.name.length < 6 && <span className="mono"> {step.command}</span>}
       </div>
       {r && r.is_error && <div className="tool-why">⚠ {explainError(output)}</div>}
-      {listed.length > 0 ? (
+      <Why why={step.why} />
+      {step.name === "conclude" ? (
+        <>
+          <Conclusion input={step.input} />
+          {r && r.is_error && <pre className="output">{output}</pre>}
+        </>
+      ) : listed.length > 0 ? (
         <div className="hop-list">
           <div className="tool-output-label">Sổ giả thuyết lúc này</div>
           <HypothesisCards hyps={listed} events={[]} />
@@ -121,6 +153,7 @@ function Prompt({ text, title = "Lời dặn agent nhận được" }) {
 
 // Step 2 of a case: the agent, done investigating, restates its answer in the scorer's format.
 const PHASES = {
+  conclude: "Agent trả lời mà chưa gọi conclude · được nhắc kết luận trước",
   format: "Bước 2 · agent viết lại câu trả lời theo định dạng chấm (OpenRCA)",
   fix: "Câu trả lời sai định dạng · agent được sửa một lần",
 };

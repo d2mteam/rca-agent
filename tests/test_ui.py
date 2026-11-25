@@ -93,8 +93,12 @@ def test_a_case_ends_with_the_answer_restated_for_the_scorer(monkeypatch):
     from rca.ui import settings as cfg
 
     text = lambda t: types.SimpleNamespace(type="text", text=t)
+    conclusion = {k: "..." for k in ("cause", "chain", "evidence", "ruled_out", "pre_existing", "uncertain")}
     replies = iter([
         [text("Tomcat02 ran out of heap from 16:22: full GCs back to back, then OutOfMemoryError.")],
+        # Answering without a conclusion is sent back; the agent concludes, then answers again.
+        [types.SimpleNamespace(type="tool_use", id="c1", name="conclude", input=conclusion)],
+        [text("Tomcat02 ran out of heap from 16:22.")],
         [text('{"answers": [{"time": "2021-03-09 16:22:00", "component": "Tomcat02", "reason": "heap"}]}')],
         [text('{"answers": [{"time": "2021-03-09 16:22:00", "component": "Tomcat02", '
               '"reason": "JVM Out of Memory (OOM) Heap"}]}')],
@@ -112,10 +116,12 @@ def test_a_case_ends_with_the_answer_restated_for_the_scorer(monkeypatch):
     run = agents.Run("api", task, "the question", events.append, lambda status: None, recorded.append)
     assert run._api() == "finished"
     steps = [e for e in events if e["kind"] in ("phase", "answer")]
-    # Asked for the format only after answering; a reply in the wrong form gets one correction.
-    assert [(e["kind"], e.get("phase")) for e in steps] == [("phase", "format"), ("answer", None), ("phase", "fix"),
-                                                             ("answer", None)]
-    assert steps[0]["text"] == answer_format.request("Bank") and steps[1]["problems"]
+    # Asked for the format only after concluding and answering; a reply in the wrong form gets one correction.
+    assert [(e["kind"], e.get("phase")) for e in steps] == [("phase", "conclude"), ("phase", "format"), ("answer", None),
+                                                             ("phase", "fix"), ("answer", None)]
+    assert steps[0]["text"] == agents.CONCLUDE_FIRST
+    assert steps[1]["text"] == answer_format.request("Bank") and steps[2]["problems"]
+    assert next(e for e in events if e["kind"] == "tool_result")["output"].startswith("Conclusion recorded")
     assert [(a.component, a.reason) for a in recorded[0]] == [("Tomcat02", "JVM Out of Memory (OOM) Heap")]
 
 
@@ -206,9 +212,13 @@ def test_the_agent_gets_only_the_project_tools():
     case = {"mode": "case", "system": "Bank", "case": "bank-114", "run": "ui-x", "read": "/repo/profiles/bank.md", "write": ""}
     tools = {t["name"]: t for t in toolspec.definitions(case)}
     # Tools that read and analyse the data; no question, answer or hypothesis tool.
-    assert list(tools) == ["overview", "calls", "series", "logs", "baro", "exclusive", "traces", "onset", "batch",
-                           "read_profile"]
-    assert tools["series"]["input_schema"]["required"] == ["start", "end", "component", "pattern"]
+    assert list(tools) == ["overview", "red", "calls", "series", "logs", "baro", "exclusive", "traces", "onset", "batch",
+                           "conclude", "read_profile"]
+    # Every investigation call says what the last result showed, what it tests and what would rule it out.
+    assert tools["series"]["input_schema"]["required"] == ["previous", "hypothesis", "expect", "start", "end",
+                                                           "component", "pattern"]
+    assert tools["batch"]["input_schema"]["required"] == ["previous", "hypothesis", "expect", "calls"]
+    assert set(tools["conclude"]["input_schema"]["required"]) == set(toolspec.CONCLUDE)
     # The agent picks the time range; the case id, which names the system, is filled in.
     assert toolspec.argv(case, "series", {"start": "2021-03-09 16:00", "end": "2021-03-09 17:00", "component": "Tomcat02",
                                           "pattern": "CPU"}) == [
@@ -276,14 +286,35 @@ def test_batch_runs_several_tools_in_one_call():
     calls = [{"tool": "overview", "head": 1}, {"tool": "series", "component": "Tomcat02", "pattern": "JVMMemoryUsed",
                                                 "tail": 1}, {"tool": "series", "component": "Tomcat02", "pattern": "x",
                                                              "start": "yesterday"}]
+    why = {"previous": "first call", "hypothesis": "Tomcat02's heap", "expect": "used heap at its maximum, or not"}
     # start and end of the batch apply to every call that gives none.
-    output, failed = toolspec.call(case, "batch", {"start": "2021-03-09 16:00", "end": "2021-03-09 16:30", "calls": calls})
+    output, failed = toolspec.call(case, "batch", {**why, "start": "2021-03-09 16:00", "end": "2021-03-09 16:30",
+                                                   "calls": calls})
     assert not failed  # one of three failed, not all
     assert output.count("=== ") == 3 and "=== overview(start='2021-03-09 16:00'" in output and "16:28=48.00" in output
     assert "[error]" in output.split("start='yesterday'")[1] and "not a time" in output
-    assert toolspec.call(case, "batch", {"calls": [{"tool": "batch", "calls": []}]})[1] is True
-    # The UI sees every call inside the batch, with the range it looks at.
-    shown = events.tool_call_event("t", "mcp__rca__batch", {"start": "2021-03-09 16:00", "end": "2021-03-09 16:30",
+    assert toolspec.call(case, "batch", {**why, "calls": [{"tool": "batch", "calls": []}]})[1] is True
+    # The UI sees every call inside the batch, with the range it looks at, and why it is made apart from the command.
+    shown = events.tool_call_event("t", "mcp__rca__batch", {**why, "start": "2021-03-09 16:00", "end": "2021-03-09 16:30",
                                                             "calls": calls})
     assert [c["tool"] for c in shown["rca"]] == ["overview", "series", "series"]
+    assert shown["why"] == why and "hypothesis" not in shown["command"]
     assert shown["rca"][0]["case"] == "2021-03-09 16:00 → 2021-03-09 16:30"
+
+
+def test_a_call_that_does_not_say_why_is_not_run():
+    from rca.ui import toolspec
+
+    case = {"mode": "case", "system": "Bank", "case": "bank-114", "run": "ui-x", "read": "", "write": ""}
+    args = {"start": "2021-03-09 16:00", "end": "2021-03-09 16:30", "component": "Tomcat02", "pattern": "CPU"}
+    output, failed = toolspec.call(case, "series", {**args, "previous": "first call", "hypothesis": " ", "expect": "x"})
+    assert failed and output.startswith("not run: say hypothesis")
+    output, failed = toolspec.call(case, "batch", {"calls": [{"tool": "series", **args}]})
+    assert failed and "previous, hypothesis, expect" in output
+    # A conclusion needs every part, the candidates ruled out and the anomalies already there included.
+    parts = {k: "..." for k in toolspec.CONCLUDE}
+    assert toolspec.call(case, "conclude", {**parts, "ruled_out": ""}) == ("not recorded: fill in ruled_out", True)
+    assert toolspec.call(case, "conclude", parts)[1] is False
+    # Surveying healthy windows for a profile needs no hypothesis.
+    profile = {"mode": "profile", "system": "Bank", "windows": ["normal-2021_03_05-0300"], "read": "", "write": "p.md"}
+    assert "previous" not in {k for t in toolspec.definitions(profile) for k in t["input_schema"]["properties"]}
