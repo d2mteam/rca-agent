@@ -9,7 +9,6 @@
 
 import argparse
 import json
-import re
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -20,7 +19,7 @@ from rca.core.store import Window, window_counts
 from rca.ingest.csv_days import prepare_day
 from rca.openrca import baselines, hypotheses, report, statistical, systems
 from rca.openrca import tools as protocol
-from rca.openrca.cases import CST, Case, load_cases
+from rca.openrca.cases import CST, load_cases
 from rca.openrca.scoring import load_predictions, score_case, write_predictions
 
 # Bank days whose queries form the evaluation set; 2021_03_05 has no query and serves as the normal-day
@@ -135,19 +134,6 @@ def _system_of(case_id: str, default: str) -> str:
     return next((s.name for s in systems.SYSTEMS.values() if s.case_prefix == prefix), default)
 
 
-def _normal_window(case_id: str, cases, system: str) -> Case | None:
-    """normal-YYYY_MM_DD-HHMM: 30 minutes with no query, at least an hour away from every query window."""
-    match = re.fullmatch(r"normal-(\d{4}_\d{2}_\d{2})-([01]\d|2[0-3])([0-5]\d)", case_id)
-    if not match:
-        return None
-    day, hour, minute = match.groups()
-    start = int(datetime.strptime(day, "%Y_%m_%d").replace(hour=int(hour), minute=int(minute), tzinfo=CST).timestamp())
-    end = start + 1800
-    if any(start < c.end + 3600 and end > c.start - 3600 for c in cases):
-        raise SystemExit(f"{case_id} lies within an hour of a query window; pick a normal window farther away")
-    return Case(case_id, "", "", frozenset(), start, end, (), system)
-
-
 def _clock(text: str, tz) -> int:
     """'YYYY-MM-DD HH:MM' or 'YYYY-MM-DD HH:MM:SS' on the store's clock."""
     for form in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
@@ -197,11 +183,9 @@ def cmd_inspect(args: argparse.Namespace) -> None:
 def cmd_tool(args: argparse.Namespace) -> None:
     system = _system_of(args.case_id, args.system)
     cases = _load_cases(args, system)
-    case = _normal_window(args.case_id, cases, system) or next((c for c in cases if c.case_id == args.case_id), None)
+    case = next((c for c in cases if c.case_id == args.case_id), None)
     if case is None:
         raise SystemExit(f"no case {args.case_id}")
-    if args.tool == "submit" and not case.faults:
-        raise SystemExit(f"{args.case_id} is a normal window; there is nothing to submit")
     if args.tool == "submit":
         protocol.submit(case, args.runs / args.run / "answers", args.time, args.component, args.reason, args.append,
                         args.protocol)

@@ -18,7 +18,6 @@ công cụ nằm trong [README.md](README.md).
     thường, rồi in ra một bảng ngắn.
   - Một agent LLM (Claude Sonnet chạy trong Claude Code) tự gọi các công cụ, nêu
     giả thuyết, kiểm từng giả thuyết, rồi nộp đáp án.
-  - Agent được đọc một "hồ sơ hệ thống", mô tả hệ thống lúc khỏe trông thế nào.
 - **Chấm điểm.** Theo luật của OpenRCA. Thời điểm được lệch tối đa 60 giây; tên máy
   và lý do phải đúng từng chữ. Một câu chỉ tính là giải đúng khi mọi trường được
   hỏi đều đúng.
@@ -79,7 +78,7 @@ unzip -q data/Bank.zip -d data/openrca          # 10 ngày, khoảng 26 GB
 Với Telecom, có thể giải nén cả archive (15 ngày, khoảng 18 GB), hoặc chỉ những
 ngày cần dùng. Ví dụ, lệnh dưới đây chỉ giải nén:
 - hai ngày chứa 15 câu đã thử (26/5 và 27/5);
-- ba ngày dùng để viết hồ sơ Telecom (22/5, 28/5 và 31/5).
+- ba ngày 22/5, 28/5 và 31/5 (trước đây dùng để viết hồ sơ Telecom, nay không cần).
 
 ```bash
 unzip -q data/Telecom.zip 'Telecom/query.csv' 'Telecom/record.csv' \
@@ -182,19 +181,12 @@ Ba quy tắc về tham số hay gây nhầm:
 - **Mã câu hỏi luôn đứng trước tên máy.** Viết `logs bank-114 Tomcat02`, không viết
   `logs Tomcat02 bank-114`.
 
-### Cửa sổ khỏe
-
-Thay mã câu hỏi bằng `normal-YYYY_MM_DD-HHMM` để mở một khoảng 30 phút không có câu
-hỏi, ví dụ `normal-2021_03_06-0930`. Mọi công cụ chạy được trên đó, trừ `submit`.
-Cửa sổ phải cách mọi câu hỏi ít nhất một giờ; nếu không, lệnh sẽ từ chối. Hồ sơ hệ
-thống được viết từ các cửa sổ này.
-
 ## 6. Chạy agent
 
 ### 6.1 Chạy
 
-Mở Claude Code ở thư mục gốc của repo. Đưa cho nó lời dặn dưới đây, sau khi thay ba
-chỗ: danh sách câu hỏi, file hồ sơ, và tên run. Mỗi agent nên giải khoảng 10 câu.
+Mở Claude Code ở thư mục gốc của repo. Đưa cho nó lời dặn dưới đây, sau khi thay hai
+chỗ: danh sách câu hỏi và tên run. Mỗi agent nên giải khoảng 10 câu.
 Muốn chạy nhiều lô song song thì mở nhiều phiên hoặc nhiều subagent, nhưng tính đủ
 RAM (mục 2).
 
@@ -203,9 +195,7 @@ You are doing root-cause analysis (RCA) on incidents of a system. Solve each of 
 one at a time, finishing one before starting the next: bank-001, bank-002, ..., bank-010.
 
 ## Rules (blind test, strict)
-- Before the first case, read profiles/bank.md: a profile of this system written from healthy periods
-  (no faults). Use it as background.
-- Apart from that one file, gather evidence ONLY through `uv run python -m rca tool <name> ...`,
+- Gather evidence ONLY through `uv run python -m rca tool <name> ...`,
   run from the repository root.
 - Do NOT read or grep anything under data/, runs/, README.md, SETUP.md, docs/, tests/ or any .py file.
   Do NOT run `python -m rca cases`, `score` or `baseline`, and do not run ad-hoc Python or SQL against
@@ -247,8 +237,7 @@ uv run python -m rca score runs/my-run/predictions.jsonl --detail \
 
 ### 6.3 Soát lại phiên làm việc
 
-Sau mỗi lần chạy, mở transcript của agent và kiểm tra rằng nó chỉ đọc file hồ sơ và
-chỉ chạy lệnh `rca tool`. Nếu agent đã đọc `data/`, `runs/` hay mã nguồn, kết quả
+Sau mỗi lần chạy, mở transcript của agent và kiểm tra rằng nó chỉ chạy lệnh `rca tool`. Nếu agent đã đọc `data/`, `runs/` hay mã nguồn, kết quả
 của lần chạy đó không còn giá trị.
 
 ## 7. Các phương pháp so sánh

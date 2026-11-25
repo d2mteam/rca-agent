@@ -1,4 +1,4 @@
-"""Run one agent on one task (a case, a profile survey or a profile translation), writing UI events as it goes.
+"""Run one agent on one case, writing UI events as it goes.
 
 The agent gets the project's investigation tools and nothing else: no shell, no file access. The tools are defined
 once in rca.ui.toolspec and offered in two ways:
@@ -8,10 +8,9 @@ once in rca.ui.toolspec and offered in two ways:
 - api: the Anthropic SDK against the configured provider (Anthropic or an Anthropic-compatible base URL), a tool-use
   loop over the same tools.
 
-A case runs in two steps within one session. First the agent gets the question as text, the tools and a short
-troubleshooting method (PROMPT: SRE troubleshooting with RED and USE); every tool call says what it tests, and the
-investigation ends with a conclude call before the agent answers in its own words (an answer given without one is
-sent back, at most MAX_REMINDERS times). It is not told how it will be scored. Then it is asked to restate that
+A case runs in two steps within one session. First the agent gets the question as text, the tools and the steps of
+SRE troubleshooting (PROMPT: the Google SRE book's method with RED and USE, as guidance, not a fixed order of calls),
+investigates and answers in its own words; it is not told how it will be scored. Then it is asked to restate that
 answer in the scorer's format (rca.openrca.answer_format), and the restated answer is recorded.
 """
 
@@ -37,74 +36,75 @@ PROMPT = """You are investigating an incident in a software system.
 {question}
 
 You have tools to read this system's telemetry (metrics, logs, traces) and to run analyses on it; each tool's \
-description says what it shows and what it cannot see.
+description says what it does.
 
 Work the way SRE teams troubleshoot (the Google SRE book's "Effective Troubleshooting", with the RED and USE \
 methods). The steps are a method, not a fixed order of calls: repeat, skip or go back as the evidence requires.
-1. Triage: what is the symptom, how large, and since when? Which components do the traces not cover? Those have \
-to be read from their own logs and metrics.
-2. Examine top-down (RED): for each component on the request path, those without traces included, its request \
-rate, errors and duration. Look for where the change starts: the component whose own behaviour changed first, \
-rather than those that only reflect it.
-3. Examine bottom-up (USE): on a suspected component, the utilisation, saturation and errors of its CPU, memory, \
-disk and network.
-4. Diagnose: write down at least two candidate causes that could explain what you have seen.
-5. Test: choose each tool call to tell the candidates apart. With every call say what the previous result showed, \
-what this call tests, and what result would support or rule out the candidate. Check that a cause starts before \
-its symptom, and whether an anomaly was already there before the incident.
-6. Conclude: call conclude with the cause, the chain from cause to symptom with times, the evidence, the candidates \
-you ruled out and why, the anomalies that predate the incident, and what remains uncertain. Then give your answer."""
-
-# Sent when an investigation ends without calling conclude; the run goes on to the answer after MAX_REMINDERS.
-CONCLUDE_FIRST = ("Before answering, call conclude: the cause, the chain from cause to symptom with times, the "
-                  "evidence, the candidates you ruled out and why, the anomalies already present before the incident "
-                  "(or what you checked to find none), and what remains uncertain. Then write your answer.")
-MAX_REMINDERS = 2
+1. Triage: what is the symptom, how large, and since when?
+2. Examine top-down (RED): for each component on the request path, its request rate, errors and duration.
+3. Examine bottom-up (USE): for every resource (CPU, memory, disk, network) of every component, its \
+utilisation, saturation and errors.
+4. Diagnose: write down the candidate causes that could explain what you have seen.
+5. Test: choose tool calls that tell the candidates apart.
+6. Conclude: give the cause, how it led to the symptom, the evidence, and what remains uncertain."""
 
 VIETNAMESE = "\n\nWrite your final answer in Vietnamese."
 
 FORMAT_CALLS = 4  # model calls allowed for restating the answer (API backend)
 
+# Review: when Settings name a review backend, a second agent in a fresh session reads the investigation (what the
+# investigator wrote and why it made each tool call, not the tool outputs) and its conclusion, checks them with the
+# same tools and replies; the reply goes back to the investigator once, before the answer is restated.
+REVIEW = """You are reviewing another engineer's investigation of an incident in a software system.
 
-def profile_path(system: str) -> Path | None:
-    """The profile the agent can read: the English one (the Vietnamese translation is for people reading the UI)."""
-    from rca.ui import profiles
+{question}
 
-    path = profiles.path(system)
-    return path if path.exists() else None
+Their investigation, in order (what they wrote, and each tool call with why they made it):
+{trace}
+
+Their conclusion:
+{conclusion}
+
+You have the same tools to read this system's telemetry. Check their reasoning and conclusion against the data: \
+does each step hold in the data, in the order they state? Is there evidence against it, or an explanation that \
+fits the symptom better? Start your reply with UPHELD or REFUTED on its own line, then your reasons and, if \
+refuted, the explanation you think fits the data better."""
+
+REVISE = """A reviewer read your investigation and checked it against the same data. Their reply:
+
+{reply}
+
+Consider their points, check them with the tools where needed, then give your final answer."""
 
 
 def instructions(question: str, language: str = "en") -> str:
     return PROMPT.format(question=question.strip()) + (VIETNAMESE if language == "vi" else "")
 
 
-def case_task(case: str, system: str, run: str, use_profile: bool) -> dict:
-    profile = profile_path(system) if use_profile else None
-    return {"mode": "case", "system": system, "case": case, "run": run, "read": str(profile or ""), "write": ""}
+def case_task(case: str, system: str, run: str) -> dict:
+    return {"mode": "case", "system": system, "case": case, "run": run}
 
 
 class Run(threading.Thread):
     """One agent run; `emit` receives every UI event, `finish` the final status, `record` a case's answers."""
 
-    def __init__(self, backend: str, task: dict, prompt: str, emit, finish, record=None):
+    def __init__(self, backend: str, task: dict, prompt: str, emit, finish, record=None, question: str = ""):
         super().__init__(daemon=True)
-        self.backend, self.task, self.prompt = backend, task, prompt
+        self.backend, self.task, self.prompt, self.question = backend, task, prompt, question
         self._emit, self.finish, self.record = emit, finish, record
+        self.events: list[dict] = []  # what this run emitted, for the review
+        self.reviewer: "Run | None" = None
         self.stopped = threading.Event()
         self.process: subprocess.Popen | None = None
-        self.calls: dict[str, str] = {}  # tool call id -> tool name, to see whether conclude went through
-        self.concluded, self.reminders = False, 0
 
     def emit(self, event: dict) -> None:
-        """Pass an event on, noting a conclude call that the tool accepted (every backend emits through here)."""
-        if event.get("kind") == "tool_call":
-            self.calls[event.get("id")] = event.get("name", "")
-        elif event.get("kind") == "tool_result" and not event.get("is_error") and self.calls.get(event.get("id")) == "conclude":
-            self.concluded = True
+        self.events.append(event)
         self._emit(event)
 
     def stop(self):
         self.stopped.set()
+        if self.reviewer:
+            self.reviewer.stop()
         if self.process and self.process.poll() is None:
             if self.backend == "codex" and os.name == "posix":
                 try:
@@ -131,11 +131,13 @@ class Run(threading.Thread):
         if self.task["mode"] != "case" or self.record is None:
             return "over", None
         system = self.task["system"]
-        if stage == "investigate" and not self.concluded and self.reminders < MAX_REMINDERS:
-            self.reminders += 1
-            self.emit({"kind": "phase", "phase": "conclude", "text": CONCLUDE_FIRST})
-            return "investigate", CONCLUDE_FIRST
         if stage == "investigate":
+            reply = self._review(text)
+            if reply:
+                message = REVISE.format(reply=reply.strip())
+                self.emit({"kind": "phase", "phase": "revise", "text": message})
+                return "revise", message
+        if stage in ("investigate", "revise"):
             message = answer_format.request(system)
             self.emit({"kind": "phase", "phase": "format", "text": message})
             return "format", message
@@ -147,6 +149,42 @@ class Run(threading.Thread):
             return "fix", message
         self.record(answer_format.scorable(answers))
         return "over", None
+
+    def trace(self) -> str:
+        """The investigation so far as the reviewer reads it: texts, visible thinking, and each tool call with its
+        why; tool outputs are left out (the reviewer can run the tools itself)."""
+        lines = []
+        for e in self.events:
+            if e.get("kind") in ("text", "thinking") and (e.get("text") or "").strip():
+                lines.append(("Wrote: " if e["kind"] == "text" else "Thought: ") + e["text"].strip())
+            elif e.get("kind") == "tool_call":
+                args = {k: v for k, v in (e.get("input") or {}).items() if k not in toolspec.WHY}
+                why = e.get("why") or {}
+                lines.append(f"Called {e.get('name')}({json.dumps(args, ensure_ascii=False)})"
+                             + "".join(f"\n  {k}: {why[k]}" for k in toolspec.WHY if why.get(k)))
+        return "\n".join(lines)
+
+    def _review(self, conclusion: str) -> str:
+        """Run the review agent on this investigation, in a fresh session; its reply, or "" when off or failed."""
+        backend = cfg.load().get("review_backend", "").strip()
+        if not backend or not conclusion.strip() or self.stopped.is_set():
+            return ""
+        prompt = REVIEW.format(question=self.question.strip(), trace=self.trace(), conclusion=conclusion.strip())
+        self.emit({"kind": "phase", "phase": "review", "text": prompt, "backend": backend})
+        replies = []
+
+        def forward(event: dict) -> None:
+            event = {**event, "review": True}
+            if "id" in event:
+                event["id"] = f"review-{event['id']}"
+            if event.get("kind") == "text":
+                replies.append(event["text"])
+            if event.get("kind") not in ("prompt", "question"):
+                self._emit(event)  # shown in the session, kept out of the investigator's own trace
+
+        self.reviewer = Run(backend, {**self.task, "run": self.task["run"] + "-review"}, prompt, forward, lambda status: None)
+        self.reviewer.run()  # in this thread: the investigator waits for the reply
+        return replies[-1] if replies and not self.stopped.is_set() else ""
 
     # --- claude code -------------------------------------------------------------------------------
     def command(self, settings: dict) -> tuple[list[str], dict]:
@@ -267,7 +305,7 @@ class Run(threading.Thread):
                 messages[-1]["content"] = [*messages[-1]["content"], {"type": "text", "text": message}]
             else:
                 messages.append({"role": "user", "content": message})
-            budget = FORMAT_CALLS * 2 if stage == "investigate" else FORMAT_CALLS  # concluding may take a check or two
+            budget = int(s["max_iterations"]) if stage == "revise" else FORMAT_CALLS  # a revision may check the data again
         self.emit({"kind": "done", "status": status, "duration_ms": int(1000 * (time.time() - began)),
                    "turns": turns, "usage": usage})
         return status

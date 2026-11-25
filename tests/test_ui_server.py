@@ -22,9 +22,9 @@ class FakeRun:
     release: dict = {}
     auto = True
 
-    def __init__(self, backend, task, prompt, emit, finish, record=None):
+    def __init__(self, backend, task, prompt, emit, finish, record=None, question=""):
         self.task, self.prompt, self.emit, self.finish, self.record = task, prompt, emit, finish, record
-        self.case = task.get("case") or f"{task['system'].lower()}-profile"
+        self.case = task["case"]
         FakeRun.release[self.case] = threading.Event()
 
     def start(self):
@@ -35,8 +35,6 @@ class FakeRun:
             self.emit({"kind": "tool_result", "id": "t1", "output": "Business KPIs ...", "is_error": False, "ms": 12})
             if not FakeRun.auto:
                 FakeRun.release[self.case].wait(10)
-            if self.task.get("write"):  # a profile or translation run writes its file
-                Path(self.task["write"]).write_text("# profile\n")
             if self.record:  # a case records the answer restated for the scorer
                 self.record([Answer("2021-03-09 16:22:00", "Tomcat02", "high CPU usage")])
             self.emit({"kind": "done", "status": "finished", "duration_ms": 30})
@@ -51,10 +49,6 @@ class FakeRun:
 def api(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "PATH", tmp_path / "settings.json")
     monkeypatch.setattr(server, "Run", FakeRun)
-    from rca.ui import profiles
-    monkeypatch.setattr(profiles, "ROOT", tmp_path)
-    (tmp_path / "profiles").mkdir()
-    (tmp_path / "profiles" / "telecom.md").write_text("# Telecom profile\n")
     FakeRun.auto = True
     app = server.App(DATA, tmp_path / "runs")
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(app))
@@ -143,40 +137,4 @@ def test_runs_queue_and_stop(api):
     assert api("POST", "/api/run", {"system": "Bank", "case": "bank-001"}, header=False)[0] == 403
 
 
-def test_profile_endpoints(api):
-    status, p = api("GET", "/api/profile?system=Telecom&language=en")
-    assert status == 200 and p["exists"] and p["content"].startswith("# Telecom") and len(p["windows"]) == 6
-    assert api("GET", "/api/profile?system=Telecom&language=vi")[1]["exists"] is False
-    # Bad windows are refused before anything runs.
-    assert api("POST", "/api/profile/run", {"system": "Bank", "windows": ["2021_03_06-0930"]})[0] == 400
-    assert api("POST", "/api/profile/run", {"system": "Bank", "windows": ["normal-2021_03_04-1500"]})[0] == 400
-    # An existing profile needs overwrite; a second run of the same system is refused while one is going.
-    assert api("POST", "/api/profile/run", {"system": "Telecom"})[0] == 400
-    FakeRun.auto = False
-    status, meta = api("POST", "/api/profile/run", {"system": "Bank", "windows": ["normal-2021_03_06-0930"]})
-    assert status == 200 and meta["kind"] == "profile"
-    assert api("POST", "/api/profile/run", {"system": "Bank", "overwrite": True})[0] == 400
-    FakeRun.release["bank-profile"].set()
-    assert wait_status(api, meta["id"], ("finished",)) == "finished"
-    assert (api.tmp / "profiles" / "bank.md").read_text() == "# profile\n"
-    assert api("GET", "/api/profile?system=Bank&language=en")[1]["windows"] == ["normal-2021_03_06-0930"]  # saved
 
-
-def test_translation_endpoint(api):
-    FakeRun.auto = True
-    assert api("POST", "/api/profile/translate", {"system": "Market1"})[0] == 400  # no English profile to translate
-    status, meta = api("POST", "/api/profile/translate", {"system": "Telecom"})
-    assert status == 200 and meta["mode"] == "translate"
-    assert wait_status(api, meta["id"], ("finished",)) == "finished"
-    assert (api.tmp / "profiles" / "telecom.vi.md").exists()
-    assert api("POST", "/api/profile/translate", {"system": "Telecom"})[0] == 400  # now needs overwrite
-
-
-def test_a_profile_run_that_writes_nothing_fails(api, monkeypatch):
-    class Silent(FakeRun):
-        def start(self):
-            threading.Thread(target=lambda: self.finish("finished"), daemon=True).start()
-    monkeypatch.setattr(server, "Run", Silent)
-    status, meta = api("POST", "/api/profile/translate", {"system": "Telecom"})
-    assert wait_status(api, meta["id"], ("error",)) == "error"
-    assert any(e["kind"] == "error" for e in api("GET", f"/api/sessions/{meta['id']}")[1]["events"])

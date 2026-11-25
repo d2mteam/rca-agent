@@ -99,16 +99,16 @@ Năm thành phần của project:
 
    Lệnh nộp đáp án sẽ từ chối, nếu chưa có ít nhất một giả thuyết được ủng hộ và
    một giả thuyết khác đã bị bác.
-4. **Hồ sơ hệ thống.** LLM không biết hệ Bank lúc bình thường trông thế nào. Ví dụ,
-   nó không biết CPU 30% ở máy này là bình thường hay đã cao. Vì vậy, trước khi
-   giải câu hỏi, một agent khác chạy chính các công cụ đó trên những khoảng thời
-   gian không có sự cố. Agent này viết lại những gì nó thấy vào
-   [profiles/bank.md](profiles/bank.md): máy nào gọi máy nào, các chỉ số thường ở
-   mức nào, và những dao động nào là bình thường. Agent giải câu hỏi được đọc file
-   này trước khi bắt đầu.
+4. **Hồ sơ hệ thống (đã bỏ ngày 26/11).** Trước đây, một agent khác viết hồ sơ hệ
+   thống từ các "cửa sổ khỏe", tức các khoảng 30 phút cách xa mọi câu hỏi, và agent
+   giải câu hỏi đọc hồ sơ này trước khi bắt đầu. Cách này đã bị bỏ, vì ba lý do.
+   Một, "khỏe" chỉ có nghĩa là không có nhãn ở gần, mà nhãn của OpenRCA không phủ
+   hết các sự cố thật. Hai, hồ sơ chứa những phán đoán viết sẵn ("là nhiễu", "là
+   bình thường") mà model đọc rồi làm theo, không kiểm lại. Ba, hồ sơ cố định và
+   nằm trong ngữ cảnh suốt cả phiên. Giờ agent chỉ có công cụ và dữ liệu; mức bình
+   thường do công cụ tính, còn phán đoán là việc của model.
 5. **Làm mù và chấm điểm.** Để kết quả công bằng, agent giải câu hỏi chỉ được chạy
-   công cụ và đọc hồ sơ hệ thống. Nó không được mở file đáp án, mã nguồn hay kết
-   quả cũ.
+   công cụ. Nó không được mở file đáp án, mã nguồn hay kết quả cũ.
    - Đáp án được chấm theo đúng luật của OpenRCA (mục 1.5).
    - Kết quả được so với các phương pháp không dùng LLM: đoán ngẫu nhiên, và hai
      phương pháp thống kê (z-score, BARO) tự đưa ra đáp án. Hai phương pháp thống
@@ -396,7 +396,6 @@ flowchart LR
     D["Dữ liệu giám sát<br/>metric, log, trace"] --> N["Chuẩn hóa"]
     N --> T["Công cụ phân tích"]
     Q["Câu hỏi"] --> A(["Agent LLM"])
-    P["Hồ sơ hệ thống<br/>lúc bình thường"] --> A
     A -- "gọi công cụ" --> T
     T -- "bảng kết quả" --> A
     A <--> H["Giả thuyết<br/>và kiểm chứng"]
@@ -405,8 +404,8 @@ flowchart LR
 ```
 
 1. Dữ liệu giám sát được chuẩn hóa một lần.
-2. Với mỗi câu hỏi, agent đọc hồ sơ hệ thống, rồi lặp lại: gọi công cụ, đọc bảng
-   kết quả, nêu và kiểm giả thuyết.
+2. Với mỗi câu hỏi, agent lặp lại: gọi công cụ, đọc bảng kết quả, nêu và kiểm giả
+   thuyết.
 3. Khi đủ bằng chứng, agent nộp đáp án, và đáp án được chấm theo luật OpenRCA.
 
 Agent chỉ tiếp xúc với dữ liệu qua các công cụ, và không bao giờ biết điểm của
@@ -434,7 +433,8 @@ tiện theo dõi.
 
 #### Bước 0. Đọc hồ sơ hệ thống
 
-Agent đọc [profiles/bank.md](profiles/bank.md). File này cho nó biết ba điều:
+Phiên này chạy khi project còn hồ sơ hệ thống (đã bỏ ngày 26/11, xem mục 1.2).
+Agent đọc `profiles/bank.md`. File này cho nó biết ba điều:
 
 - máy nào gọi máy nào;
 - máy nào có loại dữ liệu nào;
@@ -789,10 +789,7 @@ cứ thứ gì máy đó để lại:
 
 Phút nằm trong một đợt tăng hay tụt được đánh dấu ↑/↓. Phép kiểm là phép của `onset`
 (so với 15 phút trước đó), nhưng xét cả hai chiều, vì lưu lượng tụt cũng là thay đổi.
-Ngoài ra, một chuỗi đếm tụt về 0 cũng tính là tụt (máy "im lặng"), khi xác suất có
-nhiều phút 0 liên tiếp như vậy ở mức bình thường nhỏ hơn 1/1000 (Poisson). Lý do:
-chuỗi có số đếm nhỏ, ví dụ khoảng 5 mỗi phút, mà tụt về 0 thì chỉ lệch chưa tới 2 độ
-lệch chuẩn. Thời gian phản hồi ghi trong dòng log không có vị trí chuẩn, nên không
+Thời gian phản hồi ghi trong dòng log không có vị trí chuẩn, nên không
 được tự đọc; dùng `logs --value`.
 
 #### `calls <câu hỏi>`: lời gọi giữa hai máy nào bị chậm đi hay ít đi?
@@ -1307,9 +1304,10 @@ repo chuyển sang bài toán RCA trên OpenRCA.
 | Thiết kế đầu tiên (31/10) để code làm phần lớn việc. Code chọn bằng chứng và gán lý do theo luật, ví dụ dựa vào tên KPI. LLM chỉ chọn một đáp án trong các ứng viên code đưa ra. Luật trong code là kiến thức đoán trước. Muốn tăng điểm thì phải chồng thêm luật, và luật mới chỉ khớp với những câu đã xem. Một phần luật được viết sau khi xem đáp án của các câu dev. | Ngày 6/11, bỏ luật gán ý nghĩa khỏi công cụ của agent: công cụ chỉ báo cái gì lệch, LLM tự diễn giải. Ngày 19/11, bỏ hẳn luồng do code dẫn dắt. Bảng luật tên KPI → lý do còn sót lại trong hai baseline thống kê, đến ngày 21/11 mới bỏ (mục 4.1). |
 | Agent hay chốt ngay thứ được công cụ xếp đầu, không cân nhắc khả năng khác. | Thêm vòng giả thuyết: `submit` từ chối nếu chưa có một giả thuyết khác bị bác. Trên 30 câu: 15/30 → 19/30. |
 | Agent không biết mức bình thường của hệ thống, nên coi nhiễu thường ngày là lỗi. | Thêm hồ sơ hệ thống, do một agent khác viết từ các khoảng thời gian không có sự cố. Trên 30 câu: 19/30 → 23/30 (5 câu thành đúng, 1 câu thành sai). |
+| Hồ sơ hệ thống dựa trên "cửa sổ khỏe", mà cửa sổ khỏe chỉ được chọn theo khoảng cách tới các câu hỏi, không được kiểm là có khỏe thật. Nó gọi những tình trạng có từ lâu là bình thường (ví dụ Full GC liên tục của Tomcat02), chứa phán đoán viết sẵn mà model làm theo không kiểm, và nằm cố định trong ngữ cảnh. | Ngày 26/11, bỏ hồ sơ hệ thống, cửa sổ khỏe, tool `read_profile`, chế độ viết và dịch hồ sơ, và setting `use_profile`. |
 | Hồ sơ Telecom ban đầu gọi một số đợt bất thường trong các cửa sổ "khỏe" là "dao động bình thường". Có một cửa sổ (31/5, 01:18) thời gian phản hồi lên khoảng 22 giây, nhiều khả năng là sự cố thật nhưng không được gán nhãn. | Sửa câu đó trong hồ sơ thành: không biết đó là sự cố không gán nhãn hay hành vi bình thường. |
 | Agent chỉ đi theo tín hiệu nổi bật nhất. Máy không có trace (apache, Mysql, Redis) không bao giờ hiện trong các bảng xếp hạng, nên cả 4 câu lỗi ở apache đều trượt ở mọi model, dù access log của apache lỗi tụt rõ đúng lúc lỗi. | Ngày 25/11, thêm `red` và phần độ phủ trace, phần tóm tắt RED trong `overview`, lưu lượng hai chiều trong `onset`. Mô tả mỗi công cụ ghi thêm điều nó không thấy được. Đưa lượng log vào BARO đã được thử nhưng không giúp gì, vì IQR làm metric gần như hằng số có điểm cao hơn hẳn. Chưa đo trên các câu held-out. |
-| Agent gọi công cụ tràn lan, không nói gọi để làm gì, và không có quy trình. | Ngày 25/11, prompt có thêm quy trình 6 bước theo chương "Effective Troubleshooting" của sách Google SRE, cùng RED và USE. Đó là phương pháp, không ép thứ tự gọi. Mỗi lần gọi công cụ phải có `previous`, `hypothesis` và `expect`, thiếu thì công cụ không chạy. Điều tra kết thúc bằng `conclude`, phải có cả ứng viên đã loại lẫn bất thường có từ trước; trả lời mà chưa có `conclude` thì bị gửi lại, tối đa 2 lần. Chưa đo trên các câu held-out. |
+| Agent gọi công cụ tràn lan, không nói gọi để làm gì. | Ngày 25/11, mỗi lần gọi công cụ phải có `previous`, `hypothesis` và `expect`, thiếu thì công cụ không chạy. Cùng lúc, prompt có thêm một quy trình 6 bước và tool `conclude` bắt buộc ghi ứng viên đã loại và bất thường có từ trước. Ngày 26/11 bỏ cả quy trình lẫn `conclude`, vì chúng chứa những kết luận rút ra từ các câu đã xem đáp án ("thành phần đổi đầu tiên", "bất thường có từ trước"), và agent làm theo đúng luật đó: chọn bất thường sớm nhất hoặc có từ trước. Prompt trở về bản gốc. Chưa đo trên các câu held-out. |
 
 #### Về cách đánh giá
 

@@ -18,13 +18,9 @@ the agent points at. A minute in which the store holds no log line at all (or no
 not a zero, and is left out; any other minute without lines or spans counts 0.
 
 Deviations use onset's test (severity levels against the 15 samples before, 2+ consecutive samples at warning or
-above) in both directions, since traffic that drops is as much a change as traffic that rises. A count that falls to
-zero is a drop too, a component going silent, when that many zero minutes in a row would have a chance under 1 in
-1000 at the baseline's median rate (Poisson: median x minutes > ln 1000); the levels cannot see it when counts are
-small, since a drop from about 5 a minute to 0 is less than 2 standard deviations of such a baseline.
+above) in both directions, since traffic that drops is as much a change as traffic that rises.
 """
 
-import math
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -37,9 +33,6 @@ from rca.core.store import Window, has_view
 HTTP_STATUS = r'HTTP/[0-9.]+"? +[1-5][0-9][0-9] '
 HTTP_5XX = r'HTTP/[0-9.]+"? +5[0-9][0-9] '
 
-SILENCE = math.log(1000)  # zero minutes in a row at rate r have chance exp(-r * minutes)
-# Counts that go silent when a component stops working; errors falling to zero are not a symptom.
-TRAFFIC = ("lines/min", "spans/min", "requests/min")
 
 
 @dataclass(frozen=True)
@@ -124,27 +117,6 @@ def changes(con: duckdb.DuckDBPyConnection, window: Window, component: str | Non
         normal = before[len(before) // 2] if before else None
         mean = sum(inside) / len(inside) if inside else None
         found = onset.runs_both_ways(s.name, list(s.points), window.start, window.end)
-        if s.signal.startswith(TRAFFIC):
-            found = sorted(found + _silences(s, window, found), key=lambda d: d.onset)
         out.append(Change(s, tuple(found), normal, mean))
     return sorted(out, key=lambda c: (not c.runs, c.runs[0].onset if c.runs else 0, c.series.name))
 
-
-def _silences(s: Series, window: Window, found: list[onset.Deviation]) -> list[onset.Deviation]:
-    """Runs of 2+ zero minutes inside the range that the baseline's rate makes unlikely, not already a drop."""
-    covered = [(d.onset, d.last) for d in found if d.direction < 0]
-    points = [(t, v) for t, v in s.points if v is not None]
-    out, i = [], 0
-    while i < len(points):
-        t, v = points[i]
-        j = i
-        while j < len(points) and points[j][1] == 0 and points[j][0] < window.end:
-            j += 1
-        base = sorted(v for _, v in points[max(0, i - onset.BASELINE):i])
-        rate = base[len(base) // 2] if len(base) >= onset.MIN_BASELINE else 0
-        if (t >= window.start and j - i >= 2 and rate * (j - i) > SILENCE
-                and not any(a <= t <= b for a, b in covered)):
-            out.append(onset.Deviation(s.name, t, j - i, 3, float(base[len(base) // 2]), 0.0, False,
-                                       points[j - 1][0], -1))
-        i = max(j, i + 1)
-    return out

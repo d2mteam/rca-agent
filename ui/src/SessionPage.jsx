@@ -153,6 +153,8 @@ function Prompt({ text, title = "Lời dặn agent nhận được" }) {
 
 // Step 2 of a case: the agent, done investigating, restates its answer in the scorer's format.
 const PHASES = {
+  review: "Phản biện · một agent khác đọc chuỗi suy luận và kết luận, rồi kiểm lại trên dữ liệu",
+  revise: "Lời phản biện gửi lại agent điều tra · agent xem xét và chốt lại",
   conclude: "Agent trả lời mà chưa gọi conclude · được nhắc kết luận trước",
   format: "Bước 2 · agent viết lại câu trả lời theo định dạng chấm (OpenRCA)",
   fix: "Câu trả lời sai định dạng · agent được sửa một lần",
@@ -199,9 +201,9 @@ function Step({ step, n }) {
     case "thinking":
       return <div className="msg msg-agent"><div className="avatar">A</div><Thinking text={step.text} /></div>;
     case "text":
-      return <div className="msg msg-agent"><div className="avatar">A</div><div className="agent-text"><Markdown text={step.text} /></div></div>;
+      return <div className="msg msg-agent"><div className="avatar">{step.review ? "R" : "A"}</div><div className="agent-text"><Markdown text={step.text} /></div></div>;
     case "tool_call":
-      return <div className="msg msg-agent"><div className="avatar avatar-tool">⌘</div><ToolCard step={step} n={n} /></div>;
+      return <div className="msg msg-agent"><div className="avatar avatar-tool">{step.review ? "R" : "⌘"}</div><ToolCard step={step} n={n} /></div>;
     case "error":
       return <div className="alert alert-error">{step.text}</div>;
     case "done":
@@ -434,7 +436,7 @@ export default function SessionPage({ id, onChange }) {
   if (!meta) return <div className="page"><div className="content muted">Đang tải…</div></div>;
 
   const st = STATUS[meta.status] || STATUS.finished;
-  const done = events.find((e) => e.kind === "done");
+  const done = [...events].reverse().find((e) => e.kind === "done" && !e.review);
   const callCount = events.filter((e) => e.kind === "tool_call").length;
   const last = events.filter((e) => e.t).map((e) => e.t);
   const elapsed = done && done.duration_ms ? done.duration_ms : last.length > 1 ? (last[last.length - 1] - last[0]) * 1000 : null;
@@ -493,7 +495,7 @@ export default function SessionPage({ id, onChange }) {
         <div className="panel">
           <div className="tabs tabs-small">
             {[["overview", "Tổng quan"], ["hyp", `Giả thuyết${hyps.length ? ` (${hyps.length})` : ""}`], ["timeline", "Dòng thời gian"],
-              ["sources", "Nguồn thông tin"], meta.kind === "profile" ? ["profile", "Hồ sơ"] : ["answer", "Đáp án"]].map(([k, label]) => (
+              ["sources", "Nguồn thông tin"], ["answer", "Đáp án"]].map(([k, label]) => (
               <a key={k} className={"tab" + (tab === k ? " active" : "")} onClick={() => setTab(k)}>{label}</a>
             ))}
           </div>
@@ -512,7 +514,6 @@ export default function SessionPage({ id, onChange }) {
                   <dt>Phiên</dt><dd className="mono">{meta.id}</dd>
                   <dt>Hệ thống</dt><dd>{meta.system}</dd>
                   <dt>Run</dt><dd className="mono">{meta.run}</dd>
-                  <dt>Hồ sơ hệ thống</dt><dd>{meta.profile ? "có đọc" : "không"}</dd>
                   <dt>Ngôn ngữ</dt><dd>{meta.language === "vi" ? "Tiếng Việt" : "English"}</dd>
                   <dt>Bắt đầu</dt><dd>{clock(meta.created)}</dd>
                   {meta.imported && <><dt>Nguồn</dt><dd className="small mono">{meta.imported.split("/").slice(-1)[0]}</dd></>}
@@ -523,15 +524,6 @@ export default function SessionPage({ id, onChange }) {
             {tab === "timeline" && <Timeline events={visible} />}
             {tab === "sources" && <Sources events={visible} />}
             {tab === "answer" && <Answer id={id} status={meta.status} />}
-            {tab === "profile" && (
-              <div>
-                <div className="section-title">Hồ sơ được ghi vào</div>
-                <div className="mono small">{meta.output}</div>
-                <div className="section-title">Cửa sổ khỏe</div>
-                {(meta.windows || []).map((w) => <div key={w} className="mono small">{w}</div>)}
-                <p><a href={`#/cases/${meta.system}/profile`}>Mở hồ sơ hệ thống {meta.system} →</a></p>
-              </div>
-            )}
           </div>
         </div>
       </div>

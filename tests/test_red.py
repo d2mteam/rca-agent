@@ -90,13 +90,3 @@ def test_logs_value_reads_a_number_out_of_the_lines(capsys):
     tools.log_values(Store("Test", timezone(timedelta(hours=8)), db.con), WINDOW, "web01", None, r"took=(\d+)ms")
     out = capsys.readouterr().out
     assert "13:00  lines      3  median           20" in out and "13:01  lines      1  median          400" in out
-
-
-def test_a_small_count_that_goes_silent_is_a_drop():
-    db = Rows()
-    rows = [(START + 60 * m + k, "a", "pay", "spans", "x") for m in range(-60, 7) for k in range([4, 6, 2, 10, 4][m % 5])]
-    rows += [(START + 60 * m, "b", "other", "spans", "x") for m in range(-60, 30)]  # the store goes on
-    db.add("log", rows)
-    (change,) = [c for c in red.changes(db.con, WINDOW, "pay")]
-    (d,) = change.runs
-    assert (d.direction, d.onset, d.last, d.peak) == (-1, START + 420, START + 1740, 0.0)

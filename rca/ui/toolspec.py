@@ -2,17 +2,13 @@
 
 Each tool runs the matching `python -m rca tool ...` command and returns what it prints, unchanged. On a case the
 agent picks the time range of every call (start, end) and may read any time of that system's data; the case id only
-names the system and is filled in from the task, so the agent never types it. When writing a profile, the tools take
-one of the healthy windows instead.
+names the system and is filled in from the task, so the agent never types it.
 
 A task is a dict:
-  mode     "case" (investigate an incident), "profile" (survey healthy windows and write a profile) or "translate"
+  mode     "case" (investigate an incident)
   system   the system
-  case     the case id (mode "case")
-  windows  the healthy windows it may use (mode "profile")
-  run      the run name the answer goes to (mode "case")
-  read     the file read_profile returns, or ""
-  write    the file write_profile writes (modes "profile" and "translate")
+  case     the case id
+  run      the run name the answer goes to
 """
 
 import shlex
@@ -28,13 +24,13 @@ S = {"type": "string"}
 I = {"type": "integer"}
 
 # name: (description, properties, required, how to build the arguments after `rca tool`, given the case or window).
-# Each description also says what the tool cannot see, so the agent knows where its view ends.
+# Each description also says which data the tool reads.
 INVESTIGATION = {
     "question": ("The window and the components of the system.", {}, [], lambda a, w: ["question", w]),
     "overview": ("Business KPIs per minute (success rate, mean response time, requests); which components have "
                  "metrics, logs and traces, and which ones the traces do not cover; and every component's RED changes "
                  "(rate, errors, duration per minute, from its logs and spans): rises and drops against the minutes "
-                 "before. It shows what changed and when, not which change caused which.",
+                 "before.",
                  {}, [], lambda a, w: ["overview", w]),
     "red": ("Rate, errors and duration of every component minute by minute, from what it leaves: log lines per log, "
             "lines with an HTTP 5xx status (logs that carry a status), spans, error spans (when the traces record "
@@ -59,9 +55,7 @@ INVESTIGATION = {
                            *(["--value", a["value"]] if a.get("value") else [])]),
     "baro": ("Metric series of every component ranked by BARO: a change point found over the business KPIs, then each "
              "series scored (x - median) / IQR after it against the minutes before; `component` keeps only its series. "
-             "It ranks how far each metric moved, not what caused what: a near-constant series that moves a little "
-             "scores very high, a series already abnormal before the range can top it, and logs and traces are not in "
-             "it.", {"component": S, "top": I}, [],
+             "Metric series only: logs and traces are not in it.", {"component": S, "top": I}, [],
              lambda a, w: ["baro", w, *(["--component", a["component"]] if a.get("component") else []),
                            *(["--top", str(a["top"])] if a.get("top") else [])]),
     "exclusive": ("Rises in exclusive time per component (a span's duration minus the spans it calls), from the traces. "
@@ -69,8 +63,8 @@ INVESTIGATION = {
     "traces": ("MicroRank ranking of traced components: the operations that slow or failed traces have in common. A "
                "component without spans can never appear in it.", {}, [], lambda a, w: ["traces", w]),
     "onset": ("When a component's series started to deviate (its metrics for rises, its RED traffic for rises and "
-              "drops), and when the components calling it (from the traces) did. A check of one candidate's timing, "
-              "not a detector; callers are known only from the traces.",
+              "drops), and when the components calling it (from the traces) did; "
+              "callers are known only from the traces.",
               {"component": S, "pattern": S, "top": I}, ["component"],
               lambda a, w: ["onset", w, a["component"], *(["--pattern", a["pattern"]] if a.get("pattern") else []),
                             *(["--top", str(a["top"])] if a.get("top") else [])]),
@@ -94,18 +88,6 @@ WHY = {
     "expect": {"type": "string", "description": "what result would support the hypothesis and what result would rule "
                                                 "it out"},
 }
-
-# The conclusion a case's investigation ends with, before the answer is written.
-CONCLUDE = {
-    "cause": "what failed, on which component, and from when",
-    "chain": "how the cause led to the symptom, step by step with times",
-    "evidence": "the tool results and numbers each step rests on",
-    "ruled_out": "the other candidate causes you considered, and why each was ruled out",
-    "pre_existing": "anomalies already present before the incident, and why they are or are not its cause (if you "
-                    "found none, say what you checked)",
-    "uncertain": "what the data cannot settle",
-}
-
 
 def missing(fields, args: dict) -> list[str]:
     return [k for k in fields if not str(args.get(k) or "").strip()]
@@ -154,38 +136,20 @@ def definitions(task: dict) -> list[dict]:
             desc, props, req, _ = INVESTIGATION[name]
             tools.append({"name": name, "description": desc,
                           "input_schema": _schema({**WHY, **RANGE, **props, **TRIM}, [*WHY, "start", "end", *req])})
-    elif mode == "profile":
-        for name, (desc, props, req, _) in INVESTIGATION.items():
-            props = {"window": {"type": "string", "enum": task["windows"]}, **props, **TRIM}
-            tools.append({"name": name, "description": desc, "input_schema": _schema(props, ["window", *req])})
-    if mode in ("case", "profile"):
+    if mode == "case":
         # Several tools in one call, as `a; b; c` or a for-loop did in a shell.
         names = [t["name"] for t in tools]
         props = {"calls": {"type": "array", "minItems": 1, "maxItems": BATCH_LIMIT, "items": {
             "type": "object", "properties": {"tool": {"type": "string", "enum": names}}, "required": ["tool"],
             "additionalProperties": True}}}
-        note, required = "", ["calls"]
-        if mode == "case":
-            props = {**WHY, **props} | {k: {**v, "description": v["description"] + "; used by every call that gives none"}
-                                        for k, v in RANGE.items()}
-            note = (" start and end given here apply to every call that gives none. previous, hypothesis and expect "
-                    "are given once, for the whole batch.")
-            required = [*WHY, "calls"]
+        props = {**WHY, **props} | {k: {**v, "description": v["description"] + "; used by every call that gives none"}
+                                    for k, v in RANGE.items()}
+        note = (" start and end given here apply to every call that gives none. previous, hypothesis and expect "
+                "are given once, for the whole batch.")
+        required = [*WHY, "calls"]
         tools.append({"name": "batch", "description": "Run several of the other tools in one call, one after another, and "
                       "return all their outputs, each under a header. Each call is {\"tool\": name, ...that tool's "
                       "arguments}." + note, "input_schema": _schema(props, required)})
-    if mode == "case":
-        tools.append({"name": "conclude", "description": "Record the conclusion of the investigation, before writing "
-                      "the answer. Every field is required.",
-                      "input_schema": _schema({k: {"type": "string", "description": v} for k, v in CONCLUDE.items()},
-                                              list(CONCLUDE))})
-    if task.get("read"):
-        tools.append({"name": "read_profile", "description": "Read the system profile: how this system looks in healthy "
-                      "periods." if mode == "case" else "Read the English profile to translate.",
-                      "input_schema": _schema({}, [])})
-    if mode in ("profile", "translate"):
-        tools.append({"name": "write_profile", "description": f"Write the profile (Markdown) to {task['write']}, replacing it.",
-                      "input_schema": _schema({"content": S}, ["content"])})
     return tools
 
 
@@ -193,8 +157,6 @@ def argv(task: dict, name: str, args: dict) -> list[str] | None:
     """The arguments after `python -m rca` for an investigation tool; None for the others."""
     if name not in INVESTIGATION:
         return None
-    if task["mode"] == "profile":
-        return ["--system", task["system"], "tool", "--protocol", "free", *INVESTIGATION[name][3](args, args.get("window"))]
     return ["tool", "--start", args["start"], "--end", args["end"], *INVESTIGATION[name][3](args, task["case"])]
 
 
@@ -207,11 +169,6 @@ def call(task: dict, name: str, args: dict, inside_batch: bool = False) -> tuple
     allowed = {t["name"] for t in definitions(task)}
     if name not in allowed:
         return f"unknown tool {name!r}", True
-    if task["mode"] == "case" and name == "conclude":
-        empty = missing(CONCLUDE, args)
-        if empty:
-            return f"not recorded: fill in {', '.join(empty)}", True
-        return "Conclusion recorded. Now write your answer from it.", False
     if task["mode"] == "case" and not inside_batch and (name in INVESTIGATION or name == "batch"):
         empty = missing(WHY, args)
         if empty:
@@ -228,20 +185,11 @@ def call(task: dict, name: str, args: dict, inside_batch: bool = False) -> tuple
         for c in calls:
             sub = defaults | {k: v for k, v in c.items() if k != "tool"}
             tool = c.get("tool", "")
-            output, is_error = ((f"{tool!r} cannot be used inside batch", True) if tool in ("batch", "conclude")
+            output, is_error = ((f"{tool!r} cannot be used inside batch", True) if tool == "batch"
                                 else call(task, tool, sub, inside_batch=True))
             failed += is_error
             parts.append(f"=== {_shown(tool, sub)}{' [error]' if is_error else ''} ===\n{output}")
         return "\n\n".join(parts)[:OUTPUT_LIMIT], failed == len(calls)
-    if task["mode"] == "profile" and name in INVESTIGATION and args.get("window") not in task["windows"]:
-        return f"window must be one of {', '.join(task['windows'])}", True
-    if name == "read_profile":
-        return Path(task["read"]).read_text(), False
-    if name == "write_profile":
-        out = Path(task["write"])
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(args["content"])
-        return f"wrote {len(args['content'])} characters to {out}", False
     try:
         result = subprocess.run([sys.executable, "-m", "rca", *argv(task, name, args)], cwd=ROOT, capture_output=True,
                                 text=True, timeout=600)

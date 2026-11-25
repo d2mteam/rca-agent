@@ -9,7 +9,7 @@ uv sync --group ui --group baro
 uv run --group ui --group baro python -m rca ui serve
 ```
 
-Trong UI, chọn **Codex trên máy này** khi chạy case, viết hoặc dịch profile.
+Trong UI, chọn **Codex trên máy này** khi chạy case.
 Ở Cài đặt, `Model của Codex` có thể để trống để dùng model mặc định của CLI,
 hoặc nhập model mà tài khoản Codex hỗ trợ. Codex dùng lại tool RCA qua MCP,
 event stream, hàng đợi, lưu session và bộ chấm của UI. Với case, sau lượt điều

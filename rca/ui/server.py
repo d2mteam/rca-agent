@@ -17,8 +17,7 @@ from rca.openrca import systems
 from rca.openrca.cases import CST, load_cases
 from rca.openrca.scoring import load_predictions, score_case, write_predictions
 from rca.ui import settings as cfg
-from rca.ui import profiles
-from rca.ui.agents import Run, case_task, instructions, profile_path
+from rca.ui.agents import Run, case_task, instructions
 from rca.ui.sessions import Store
 
 STATIC = Path(__file__).parent / "static"
@@ -61,8 +60,7 @@ class App:
             cases = self.cases(name)
             if cases:
                 prepared = self.data / "parquet" / s.path
-                out.append({"name": name, "cases": len(cases), "profile": profile_path(name) is not None,
-                            "profiles": {lang: profiles.path(name, lang).exists() for lang in ("en", "vi")},
+                out.append({"name": name, "cases": len(cases),
                             "prepared_days": sorted(p.name for p in prepared.iterdir() if p.is_dir()) if prepared.exists() else []})
         return out
 
@@ -87,7 +85,7 @@ class App:
             s["model"] if backend == "api" or s["claude_code_use_provider"] else s["claude_code_model"])
         meta = self.store.create(case=case_id, system=system, backend=backend, model=model, status="queued",
                                  base_url=s["base_url"] if backend == "api" or (backend == "claude_code" and s["claude_code_use_provider"]) else "",
-                                 profile=bool(s["use_profile"] and profile_path(system)), language=s["language"])
+                                 language=s["language"])
         session_id = meta["id"]
         self.store.append(session_id, {"kind": "question", "text": case.instruction,
                                        "window": [case.start, case.end], "asks": sorted(case.asks)})
@@ -99,9 +97,9 @@ class App:
         def record(answers):  # the answer restated in the scorer's format, read back by answer()
             write_predictions(self.runs / meta["run"] / "predictions.jsonl", {case_id: answers})
 
-        task = case_task(case_id, system, meta["run"], s["use_profile"])
+        task = case_task(case_id, system, meta["run"])
         prompt = instructions(case.instruction, s["language"])
-        run = Run(backend, task, prompt, lambda e: self.store.append(session_id, e), finish, record)
+        run = Run(backend, task, prompt, lambda e: self.store.append(session_id, e), finish, record, question=case.instruction)
         return self._enqueue(session_id, run)
 
     def _enqueue(self, session_id: str, run: Run) -> dict:
@@ -136,89 +134,13 @@ class App:
             self.store.update(session_id, status="stopped", finished=time.time())
         return bool(run or queued)
 
-    def profile_windows(self, system: str) -> tuple[list[str], list[str]]:
-        """The windows set for a system (or the suggestion when none is set) and the suggestion itself."""
-        suggestion = profiles.suggested(self.data, system, self.cases(system))
-        return cfg.load()["profile_windows"].get(system) or suggestion, suggestion
-
-    def start_profile(self, system: str, backend: str, overwrite: bool, chosen: list[str] | None) -> dict:
-        if backend not in ("claude_code", "api", "codex"):
-            raise ValueError(f"unknown backend {backend!r}")
-        if chosen is not None:
-            profiles.check(chosen, self.cases(system))
-            cfg.save({"profile_windows": {**cfg.load()["profile_windows"], system: chosen}})
-        chosen = self.profile_windows(system)[0]
-        s = cfg.load()
-        prompt, out = profiles.instructions(system, chosen, self.cases(system))
-        if out.exists() and not overwrite:
-            raise ValueError(f"{out.relative_to(profiles.ROOT)} already exists")
-        busy = [m for m in self.store.list() if m.get("kind") == "profile" and m["system"] == system
-                and m.get("status") in ("running", "queued")]
-        if busy:
-            raise ValueError(f"a profile of {system} is already being written: session {busy[0]['id']}")
-        model = (s["codex_model"] or "Codex default") if backend == "codex" else (
-            s["model"] if backend == "api" or s["claude_code_use_provider"] else s["claude_code_model"])
-        meta = self.store.create(case=f"{system.lower()}-profile", system=system, backend=backend, model=model,
-                                 kind="profile", status="queued", output=str(out), windows=chosen, language="en",
-                                 base_url=s["base_url"] if backend == "api" or (backend == "claude_code" and s["claude_code_use_provider"]) else "")
-        session_id = meta["id"]
-        self.store.append(session_id, {"kind": "question", "text": f"Viết hồ sơ hệ thống {system} từ các cửa sổ khỏe: "
-                                       + ", ".join(chosen), "asks": []})
-
-        before = out.stat().st_mtime if out.exists() else None
-
-        def finish(status: str):
-            # A run that ends without writing the profile failed, whatever the agent said.
-            if status == "finished" and (not out.exists() or out.stat().st_mtime == before):
-                self.store.append(session_id, {"kind": "error", "text": f"the agent ended without writing {out}"})
-                status = "error"
-            self.store.update(session_id, status=status, finished=time.time())
-            self._done(session_id)
-
-        task = {"mode": "profile", "system": system, "windows": chosen, "read": "", "write": str(out)}
-        run = Run(backend, task, prompt, lambda e: self.store.append(session_id, e), finish)
-        return self._enqueue(session_id, run)
-
-    def start_translation(self, system: str, backend: str, overwrite: bool) -> dict:
-        """Translate the English profile into profiles/<system>.vi.md, with Read and Write only."""
-        if backend not in ("claude_code", "api", "codex"):
-            raise ValueError(f"unknown backend {backend!r}")
-        prompt, src, out = profiles.translation(system)
-        if out.exists() and not overwrite:
-            raise ValueError(f"{out.relative_to(profiles.ROOT)} already exists")
-        busy = [m for m in self.store.list() if m.get("kind") == "profile" and m["system"] == system
-                and m.get("status") in ("running", "queued")]
-        if busy:
-            raise ValueError(f"a profile of {system} is already being written: session {busy[0]['id']}")
-        s = cfg.load()
-        model = (s["codex_model"] or "Codex default") if backend == "codex" else (
-            s["model"] if backend == "api" or s["claude_code_use_provider"] else s["claude_code_model"])
-        meta = self.store.create(case=f"{system.lower()}-profile", system=system, backend=backend, model=model,
-                                 kind="profile", mode="translate", status="queued", output=str(out), source=str(src),
-                                 language="vi", base_url=s["base_url"] if backend == "api" or (backend == "claude_code" and s["claude_code_use_provider"]) else "")
-        session_id = meta["id"]
-        self.store.append(session_id, {"kind": "question", "text": f"Dịch hồ sơ {src.name} sang tiếng Việt: {out.name}",
-                                       "asks": []})
-        before = out.stat().st_mtime if out.exists() else None
-
-        def finish(status: str):
-            if status == "finished" and (not out.exists() or out.stat().st_mtime == before):
-                self.store.append(session_id, {"kind": "error", "text": f"the agent ended without writing {out}"})
-                status = "error"
-            self.store.update(session_id, status=status, finished=time.time())
-            self._done(session_id)
-
-        task = {"mode": "translate", "system": system, "read": str(src), "write": str(out)}
-        run = Run(backend, task, prompt, lambda e: self.store.append(session_id, e), finish)
-        return self._enqueue(session_id, run)
-
     def score(self, session_id: str) -> float | None:
         result = self.answer(session_id)
         return result["score"] if result else None
 
     def answer(self, session_id: str) -> dict | None:
         meta = self.store.meta(session_id)
-        if not meta or meta.get("kind") == "profile":
+        if not meta or meta.get("kind") == "profile":  # sessions of the removed profile writer
             return None
         case = self.case(meta["system"], meta["case"])
         predictions = self.runs / meta["run"] / "predictions.jsonl"
@@ -316,14 +238,6 @@ def handler(app: App):
                     return self._json(app.store.list())
                 if url.path == "/api/settings":
                     return self._json(cfg.public(cfg.load()))
-                if url.path == "/api/profile":
-                    system = q.get("system", "Bank")
-                    file = profiles.path(system, q.get("language", "en"))
-                    chosen, suggestion = app.profile_windows(system)
-                    sessions = [m for m in app.store.list() if m.get("kind") == "profile" and m["system"] == system]
-                    return self._json({"path": str(file.relative_to(profiles.ROOT)), "exists": file.exists(),
-                                       "content": file.read_text() if file.exists() else "", "windows": chosen,
-                                       "suggested": suggestion, "sessions": sessions[:10]})
                 if parts[:2] == ["api", "sessions"] and len(parts) >= 3:
                     session_id = parts[2]
                     meta = app.store.meta(session_id)
@@ -354,12 +268,6 @@ def handler(app: App):
                     return self._json(app.start(body["system"], body["case"], body.get("backend", "claude_code")))
                 if url.path == "/api/settings":
                     return self._json(cfg.public(cfg.save(body)))
-                if url.path == "/api/profile/translate":
-                    return self._json(app.start_translation(body["system"], body.get("backend", "claude_code"),
-                                                            bool(body.get("overwrite"))))
-                if url.path == "/api/profile/run":
-                    return self._json(app.start_profile(body["system"], body.get("backend", "claude_code"),
-                                                        bool(body.get("overwrite")), body.get("windows")))
                 if parts[:2] == ["api", "sessions"] and len(parts) == 4 and parts[3] == "stop":
                     return self._json({"stopped": app.stop(parts[2])})
                 return self._json({"error": "not found"}, 404)

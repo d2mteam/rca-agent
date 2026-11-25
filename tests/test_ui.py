@@ -93,12 +93,8 @@ def test_a_case_ends_with_the_answer_restated_for_the_scorer(monkeypatch):
     from rca.ui import settings as cfg
 
     text = lambda t: types.SimpleNamespace(type="text", text=t)
-    conclusion = {k: "..." for k in ("cause", "chain", "evidence", "ruled_out", "pre_existing", "uncertain")}
     replies = iter([
         [text("Tomcat02 ran out of heap from 16:22: full GCs back to back, then OutOfMemoryError.")],
-        # Answering without a conclusion is sent back; the agent concludes, then answers again.
-        [types.SimpleNamespace(type="tool_use", id="c1", name="conclude", input=conclusion)],
-        [text("Tomcat02 ran out of heap from 16:22.")],
         [text('{"answers": [{"time": "2021-03-09 16:22:00", "component": "Tomcat02", "reason": "heap"}]}')],
         [text('{"answers": [{"time": "2021-03-09 16:22:00", "component": "Tomcat02", '
               '"reason": "JVM Out of Memory (OOM) Heap"}]}')],
@@ -116,12 +112,10 @@ def test_a_case_ends_with_the_answer_restated_for_the_scorer(monkeypatch):
     run = agents.Run("api", task, "the question", events.append, lambda status: None, recorded.append)
     assert run._api() == "finished"
     steps = [e for e in events if e["kind"] in ("phase", "answer")]
-    # Asked for the format only after concluding and answering; a reply in the wrong form gets one correction.
-    assert [(e["kind"], e.get("phase")) for e in steps] == [("phase", "conclude"), ("phase", "format"), ("answer", None),
-                                                             ("phase", "fix"), ("answer", None)]
-    assert steps[0]["text"] == agents.CONCLUDE_FIRST
-    assert steps[1]["text"] == answer_format.request("Bank") and steps[2]["problems"]
-    assert next(e for e in events if e["kind"] == "tool_result")["output"].startswith("Conclusion recorded")
+    # Asked for the format only after answering; a reply in the wrong form gets one correction.
+    assert [(e["kind"], e.get("phase")) for e in steps] == [("phase", "format"), ("answer", None), ("phase", "fix"),
+                                                             ("answer", None)]
+    assert steps[0]["text"] == answer_format.request("Bank") and steps[1]["problems"]
     assert [(a.component, a.reason) for a in recorded[0]] == [("Tomcat02", "JVM Out of Memory (OOM) Heap")]
 
 
@@ -140,20 +134,6 @@ def test_the_restated_answer_is_checked_for_form_only():
     assert answer_format.parse("I could not decide.", "Bank") == ([], ["no JSON object in the reply"])
 
 
-def test_profile_windows_are_checked_and_written_into_the_instructions():
-    import pytest
-    from rca.openrca.cases import Case
-    from rca.ui import profiles
-
-    cases = [Case("bank-001", "task_1", "", frozenset({"time"}), 1614839400, 1614841200, (), "Bank")]  # 03-04 14:30-15:00
-    with pytest.raises(ValueError, match="not a window"):
-        profiles.check(["2021_03_06-0930"], cases)
-    with pytest.raises(ValueError, match="within an hour"):
-        profiles.check(["normal-2021_03_04-1530"], cases)
-    english, out = profiles.instructions("Bank", ["normal-2021_03_06-0930"], cases)
-    assert "normal-2021_03_06-0930" in english and out.name == "bank.md"  # profiles are surveyed in English
-
-
 def test_runs_wait_their_turn(tmp_path, monkeypatch):
     import threading
     from pathlib import Path
@@ -162,7 +142,7 @@ def test_runs_wait_their_turn(tmp_path, monkeypatch):
     release = {}
 
     class FakeRun:
-        def __init__(self, backend, task, prompt, emit, finish, record=None):
+        def __init__(self, backend, task, prompt, emit, finish, record=None, question=""):
             self.case, self.finish, self.started = task["case"], finish, threading.Event()
             release[self.case] = threading.Event()
 
@@ -209,29 +189,20 @@ def test_backslash_continued_commands_are_one_command():
 def test_the_agent_gets_only_the_project_tools():
     from rca.ui import toolspec
 
-    case = {"mode": "case", "system": "Bank", "case": "bank-114", "run": "ui-x", "read": "/repo/profiles/bank.md", "write": ""}
+    case = {"mode": "case", "system": "Bank", "case": "bank-114", "run": "ui-x"}
     tools = {t["name"]: t for t in toolspec.definitions(case)}
     # Tools that read and analyse the data; no question, answer or hypothesis tool.
-    assert list(tools) == ["overview", "red", "calls", "series", "logs", "baro", "exclusive", "traces", "onset", "batch",
-                           "conclude", "read_profile"]
+    assert list(tools) == ["overview", "red", "calls", "series", "logs", "baro", "exclusive", "traces", "onset", "batch"]
     # Every investigation call says what the last result showed, what it tests and what would rule it out.
     assert tools["series"]["input_schema"]["required"] == ["previous", "hypothesis", "expect", "start", "end",
                                                            "component", "pattern"]
     assert tools["batch"]["input_schema"]["required"] == ["previous", "hypothesis", "expect", "calls"]
-    assert set(tools["conclude"]["input_schema"]["required"]) == set(toolspec.CONCLUDE)
     # The agent picks the time range; the case id, which names the system, is filled in.
     assert toolspec.argv(case, "series", {"start": "2021-03-09 16:00", "end": "2021-03-09 17:00", "component": "Tomcat02",
                                           "pattern": "CPU"}) == [
         "tool", "--start", "2021-03-09 16:00", "--end", "2021-03-09 17:00", "series", "bank-114", "Tomcat02", "CPU"]
     assert toolspec.call(case, "bash", {"command": "cat README.md"}) == ("unknown tool 'bash'", True)
     assert toolspec.call(case, "submit", {"time": "x"}) == ("unknown tool 'submit'", True)
-    profile = {"mode": "profile", "system": "Bank", "windows": ["normal-2021_03_06-0930"], "read": "", "write": "/tmp/p.md"}
-    assert [t["name"] for t in toolspec.definitions(profile)][-2:] == ["batch", "write_profile"]
-    assert toolspec.argv(profile, "overview", {"window": "normal-2021_03_06-0930"}) == [
-        "--system", "Bank", "tool", "--protocol", "free", "overview", "normal-2021_03_06-0930"]
-    assert toolspec.call(profile, "overview", {"window": "normal-2021_03_07-0930"})[1] is True  # not a given window
-    translate = {"mode": "translate", "system": "Bank", "read": "/repo/profiles/bank.md", "write": "/repo/profiles/bank.vi.md"}
-    assert [t["name"] for t in toolspec.definitions(translate)] == ["read_profile", "write_profile"]
 
 
 def test_claude_code_command_has_no_builtin_tools():
@@ -251,17 +222,17 @@ def test_claude_code_command_has_no_builtin_tools():
 
 def test_mcp_server_lists_and_calls_the_tools():
     import json, os, subprocess, sys
-    task = {"mode": "translate", "system": "Bank", "read": __file__, "write": ""}
+    task = {"mode": "case", "system": "Bank", "case": "bank-114", "run": "ui-x"}
     msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_profile", "arguments": {}}},
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "overview", "arguments": {}}}]
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "overview", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "bash", "arguments": {}}}]
     out = subprocess.run([sys.executable, "-m", "rca.ui.mcp_tools"], input="\n".join(json.dumps(m) for m in msgs) + "\n",
                          capture_output=True, text=True, env={**os.environ, "RCA_UI_TASK": json.dumps(task)}, timeout=60).stdout
     replies = {r["id"]: r for r in map(json.loads, out.splitlines())}
-    assert [t["name"] for t in replies[2]["result"]["tools"]] == ["read_profile", "write_profile"]
-    assert "test_mcp_server_lists_and_calls_the_tools" in replies[3]["result"]["content"][0]["text"]
+    assert [t["name"] for t in replies[2]["result"]["tools"]][:2] == ["overview", "red"]
+    assert replies[3]["result"]["content"][0]["text"].startswith("not run: say previous")
     assert replies[4]["result"]["isError"] is True  # a tool this task does not have
 
 
@@ -311,10 +282,42 @@ def test_a_call_that_does_not_say_why_is_not_run():
     assert failed and output.startswith("not run: say hypothesis")
     output, failed = toolspec.call(case, "batch", {"calls": [{"tool": "series", **args}]})
     assert failed and "previous, hypothesis, expect" in output
-    # A conclusion needs every part, the candidates ruled out and the anomalies already there included.
-    parts = {k: "..." for k in toolspec.CONCLUDE}
-    assert toolspec.call(case, "conclude", {**parts, "ruled_out": ""}) == ("not recorded: fill in ruled_out", True)
-    assert toolspec.call(case, "conclude", parts)[1] is False
-    # Surveying healthy windows for a profile needs no hypothesis.
-    profile = {"mode": "profile", "system": "Bank", "windows": ["normal-2021_03_05-0300"], "read": "", "write": "p.md"}
-    assert "previous" not in {k for t in toolspec.definitions(profile) for k in t["input_schema"]["properties"]}
+
+
+def test_a_reviewer_reads_the_investigation_and_its_reply_goes_back_once(monkeypatch):
+    import types
+    import anthropic
+    from rca.ui import agents
+    from rca.ui import settings as cfg
+
+    text = lambda t: types.SimpleNamespace(type="text", text=t)
+    prompts = []
+    replies = iter([
+        [text("Tomcat02 ran out of heap from 16:22.")],  # the investigation's conclusion
+        [text("REFUTED\nThe heap was full before 16:00; the symptom starts at 16:22.")],  # the reviewer
+        [text("Kept: Tomcat02, but the cause starts at 16:22.")],  # the revision
+        [text('{"answers": [{"time": "2021-03-09 16:22:00", "component": "Tomcat02", '
+              '"reason": "JVM Out of Memory (OOM) Heap"}]}')],
+    ])
+
+    class Client:
+        def __init__(self, **kw):
+            def create(**kw):
+                prompts.append(kw["messages"][-1]["content"])
+                return types.SimpleNamespace(content=next(replies), stop_reason="end_turn", usage=None)
+            self.beta = types.SimpleNamespace(messages=types.SimpleNamespace(create=create))
+
+    monkeypatch.setattr(anthropic, "Anthropic", Client)
+    monkeypatch.setattr(cfg, "load", lambda: {**cfg.DEFAULTS, "model": "claude-x", "review_backend": "api"})
+    events, recorded = [], []
+    task = {"mode": "case", "system": "Bank", "case": "bank-114", "run": "ui-x"}
+    run = agents.Run("api", task, "the question", events.append, lambda status: None, recorded.append, "What failed?")
+    assert run._api() == "finished"
+    # The reviewer got the question, the investigation and the conclusion, in a session of its own.
+    assert prompts[1].startswith("You are reviewing") and "What failed?" in prompts[1]
+    assert "Wrote: Tomcat02 ran out of heap from 16:22." in prompts[1]
+    # Its reply went back to the investigator once; then the answer was restated.
+    assert prompts[2].startswith("A reviewer read your investigation") and "REFUTED" in prompts[2]
+    assert [e["phase"] for e in events if e["kind"] == "phase"] == ["review", "revise", "format"]
+    assert any(e.get("review") for e in events if e["kind"] == "text")
+    assert recorded[0][0].component == "Tomcat02"

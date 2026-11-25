@@ -93,13 +93,19 @@ export default function SettingsPage() {
               <input className="input mono" value={s.codex_model} onChange={set("codex_model")} />
             </label>
             <div className="muted small">Dùng tài khoản Codex đã đăng nhập trên máy.</div>
+            <label>Agent phản biện (đọc chuỗi suy luận và kết luận, kiểm lại một lần)
+              <select className="input" value={s.review_backend} onChange={set("review_backend")}>
+                <option value="">Tắt</option>
+                <option value="codex">Codex</option>
+                <option value="claude_code">Claude Code</option>
+                <option value="api">Claude API</option>
+              </select>
+            </label>
           </div>
         </div>
         <div className="card">
           <div className="card-head"><span>Agent</span></div>
           <div className="form">
-            <label className="check"><input type="checkbox" checked={s.use_profile} onChange={set("use_profile")} />
-              Cho agent đọc hồ sơ hệ thống (profiles/) khi hệ đó có hồ sơ</label>
             <label>Báo cáo cuối
               <select className="input" value={s.language} onChange={set("language")}>
                 <option value="en">English</option>

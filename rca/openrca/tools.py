@@ -19,7 +19,7 @@ from rca.openrca.scoring import TIME_FORMAT, Answer, write_predictions
 def question(con: duckdb.DuckDBPyConnection, case: Case, protocol: str = "hypotheses") -> None:
     """The query, its window, the answer space, the tools and how to submit."""
     space = systems.get(case.system)
-    print(case.instruction or "A normal window: no fault was injected and there is nothing to submit.")
+    print(case.instruction)
     print(f"\nWindow: {datetime.fromtimestamp(case.start, CST):%Y-%m-%d %H:%M} to {datetime.fromtimestamp(case.end, CST):%Y-%m-%d %H:%M} (UTC+8)")
     print("Components (answer with one of these):", ", ".join(space.components))
     print("Reasons (answer with one of these):", "; ".join(space.reasons))

@@ -41,7 +41,7 @@ def command(task: dict, model: str, effort: str = "") -> list[str]:
 
 
 def run_codex(run) -> str:
-    """Stream a case/profile session; resume the same Codex thread for answer formatting."""
+    """Stream a case session; resume the same Codex thread for answer formatting."""
     s = settings.load()
     model = s["codex_model"]
     args = command(run.task, model, s["codex_effort"])
