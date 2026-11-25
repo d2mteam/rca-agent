@@ -74,6 +74,7 @@ export default function ProfilePanel({ system, onRun }) {
             <label>Chạy bằng
               <select className="input" value={backend} onChange={(e) => setBackend(e.target.value)}>
                 <option value="claude_code">Claude Code trên máy này</option>
+                <option value="codex">Codex trên máy này</option>
                 <option value="api">Claude API (theo Cài đặt)</option>
               </select>
             </label>

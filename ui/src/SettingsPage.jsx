@@ -87,6 +87,15 @@ export default function SettingsPage() {
           </div>
         </div>
         <div className="card">
+          <div className="card-head"><span>Codex trên máy này</span></div>
+          <div className="form">
+            <label>Model của Codex (để trống dùng mặc định)
+              <input className="input mono" value={s.codex_model} onChange={set("codex_model")} />
+            </label>
+            <div className="muted small">Dùng tài khoản Codex đã đăng nhập trên máy.</div>
+          </div>
+        </div>
+        <div className="card">
           <div className="card-head"><span>Agent</span></div>
           <div className="form">
             <label className="check"><input type="checkbox" checked={s.use_profile} onChange={set("use_profile")} />

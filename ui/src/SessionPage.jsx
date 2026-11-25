@@ -162,7 +162,7 @@ function Step({ step, n }) {
       return <RestatedAnswer step={step} />;
     case "info":
       if (step.backend === "claude_code") return null; // the CLI reports the model it actually runs just after
-      return <div className="info-line">Model <b>{step.model}</b>{step.backend ? ` · ${step.backend === "api" ? "Claude API" : "Claude Code"}` : ""}{step.base_url ? ` · ${step.base_url}` : ""}</div>;
+      return <div className="info-line">Model <b>{step.model}</b>{step.backend ? ` · ${step.backend === "api" ? "Claude API" : step.backend === "codex" ? "Codex" : "Claude Code"}` : ""}{step.base_url ? ` · ${step.base_url}` : ""}</div>;
     case "thinking":
       return <div className="msg msg-agent"><div className="avatar">A</div><Thinking text={step.text} /></div>;
     case "text":
@@ -418,7 +418,7 @@ export default function SessionPage({ id, onChange }) {
               {verdict(meta.score).label} · {Math.round(meta.score * 100)}%
             </a>
           )}
-          <span className="muted">{meta.imported ? "phiên đã lưu" : meta.backend === "api" ? "Claude API" : "Claude Code"} · {meta.model || "?"}</span>
+          <span className="muted">{meta.imported ? "phiên đã lưu" : meta.backend === "api" ? "Claude API" : meta.backend === "codex" ? "Codex" : "Claude Code"} · {meta.model || "?"}</span>
           <span className="spacer" />
           {meta.status === "running" || meta.status === "queued" ? (
             <button className="btn btn-danger" onClick={() => api.stop(id)}>{meta.status === "queued" ? "✕ Bỏ khỏi hàng đợi" : "■ Dừng"}</button>

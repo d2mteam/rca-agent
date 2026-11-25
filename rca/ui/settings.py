@@ -20,6 +20,7 @@ DEFAULTS = {
     "thinking": True,              # adaptive thinking with summaries; off by default for custom providers
     "claude_code_model": "sonnet",
     "claude_code_use_provider": False,  # pass base URL, key and model to the claude CLI as ANTHROPIC_* variables
+    "codex_model": "",               # empty: Codex CLI's default model, using its ChatGPT login
     "use_profile": True,
     "language": "en",              # en: the project's instructions as they are; vi: explain and reason in Vietnamese
     "max_iterations": 80,

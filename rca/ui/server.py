@@ -77,15 +77,16 @@ class App:
                  "ready": c.day in prepared} for c in self.cases(system)]
 
     def start(self, system: str, case_id: str, backend: str) -> dict:
-        if backend not in ("claude_code", "api"):
+        if backend not in ("claude_code", "api", "codex"):
             raise ValueError(f"unknown backend {backend!r}")
         case = self.case(system, case_id)
         if case is None:
             raise ValueError(f"no case {case_id} in {system}")
         s = cfg.load()
-        model = s["model"] if backend == "api" or s["claude_code_use_provider"] else s["claude_code_model"]
+        model = (s["codex_model"] or "Codex default") if backend == "codex" else (
+            s["model"] if backend == "api" or s["claude_code_use_provider"] else s["claude_code_model"])
         meta = self.store.create(case=case_id, system=system, backend=backend, model=model, status="queued",
-                                 base_url=s["base_url"] if backend == "api" or s["claude_code_use_provider"] else "",
+                                 base_url=s["base_url"] if backend == "api" or (backend == "claude_code" and s["claude_code_use_provider"]) else "",
                                  profile=bool(s["use_profile"] and profile_path(system)), language=s["language"])
         session_id = meta["id"]
         self.store.append(session_id, {"kind": "question", "text": case.instruction,
@@ -141,7 +142,7 @@ class App:
         return cfg.load()["profile_windows"].get(system) or suggestion, suggestion
 
     def start_profile(self, system: str, backend: str, overwrite: bool, chosen: list[str] | None) -> dict:
-        if backend not in ("claude_code", "api"):
+        if backend not in ("claude_code", "api", "codex"):
             raise ValueError(f"unknown backend {backend!r}")
         if chosen is not None:
             profiles.check(chosen, self.cases(system))
@@ -155,10 +156,11 @@ class App:
                 and m.get("status") in ("running", "queued")]
         if busy:
             raise ValueError(f"a profile of {system} is already being written: session {busy[0]['id']}")
-        model = s["model"] if backend == "api" or s["claude_code_use_provider"] else s["claude_code_model"]
+        model = (s["codex_model"] or "Codex default") if backend == "codex" else (
+            s["model"] if backend == "api" or s["claude_code_use_provider"] else s["claude_code_model"])
         meta = self.store.create(case=f"{system.lower()}-profile", system=system, backend=backend, model=model,
                                  kind="profile", status="queued", output=str(out), windows=chosen, language="en",
-                                 base_url=s["base_url"] if backend == "api" or s["claude_code_use_provider"] else "")
+                                 base_url=s["base_url"] if backend == "api" or (backend == "claude_code" and s["claude_code_use_provider"]) else "")
         session_id = meta["id"]
         self.store.append(session_id, {"kind": "question", "text": f"Viết hồ sơ hệ thống {system} từ các cửa sổ khỏe: "
                                        + ", ".join(chosen), "asks": []})
@@ -179,7 +181,7 @@ class App:
 
     def start_translation(self, system: str, backend: str, overwrite: bool) -> dict:
         """Translate the English profile into profiles/<system>.vi.md, with Read and Write only."""
-        if backend not in ("claude_code", "api"):
+        if backend not in ("claude_code", "api", "codex"):
             raise ValueError(f"unknown backend {backend!r}")
         prompt, src, out = profiles.translation(system)
         if out.exists() and not overwrite:
@@ -189,10 +191,11 @@ class App:
         if busy:
             raise ValueError(f"a profile of {system} is already being written: session {busy[0]['id']}")
         s = cfg.load()
-        model = s["model"] if backend == "api" or s["claude_code_use_provider"] else s["claude_code_model"]
+        model = (s["codex_model"] or "Codex default") if backend == "codex" else (
+            s["model"] if backend == "api" or s["claude_code_use_provider"] else s["claude_code_model"])
         meta = self.store.create(case=f"{system.lower()}-profile", system=system, backend=backend, model=model,
                                  kind="profile", mode="translate", status="queued", output=str(out), source=str(src),
-                                 language="vi", base_url=s["base_url"] if backend == "api" or s["claude_code_use_provider"] else "")
+                                 language="vi", base_url=s["base_url"] if backend == "api" or (backend == "claude_code" and s["claude_code_use_provider"]) else "")
         session_id = meta["id"]
         self.store.append(session_id, {"kind": "question", "text": f"Dịch hồ sơ {src.name} sang tiếng Việt: {out.name}",
                                        "asks": []})

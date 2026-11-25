@@ -23,7 +23,7 @@ export default function SessionsPage({ sessions }) {
                       <td className="mono">{s.id}</td>
                       <td className="mono">{s.case}</td>
                       <td>{s.system}</td>
-                      <td>{s.imported ? "đã lưu (nhập)" : s.backend === "api" ? "Claude API" : "Claude Code"}</td>
+                      <td>{s.imported ? "đã lưu (nhập)" : s.backend === "api" ? "Claude API" : s.backend === "codex" ? "Codex" : "Claude Code"}</td>
                       <td className="mono">{s.model || "–"}</td>
                       <td>{clock(s.created)}</td>
                       <td><span className={`tag tag-${st.tone}`}>{st.label}</span></td>

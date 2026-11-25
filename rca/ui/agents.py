@@ -15,6 +15,7 @@ answer in the scorer's format (rca.openrca.answer_format), and the restated answ
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -71,11 +72,21 @@ class Run(threading.Thread):
     def stop(self):
         self.stopped.set()
         if self.process and self.process.poll() is None:
-            self.process.terminate()
+            if self.backend == "codex" and os.name == "posix":
+                try:
+                    os.killpg(self.process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            else:
+                self.process.terminate()
 
     def run(self):
         try:
-            status = self._claude_code() if self.backend == "claude_code" else self._api()
+            if self.backend == "codex":
+                from rca.ui.codex_backend import run_codex
+                status = run_codex(self)
+            else:
+                status = self._claude_code() if self.backend == "claude_code" else self._api()
         except Exception as e:  # report any failure in the session instead of losing it
             self.emit({"kind": "error", "text": f"{type(e).__name__}: {e}"})
             status = "error"
