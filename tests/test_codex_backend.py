@@ -10,6 +10,8 @@ def test_codex_uses_task_scoped_tools_and_selected_model():
     assert "shell_tool" in cmd and "unified_exec" in cmd
     assert any(s.startswith("mcp_servers.rca.env.RCA_UI_TASK=") for s in cmd)
     assert 'mcp_servers.rca.default_tools_approval_mode="approve"' in cmd
+    assert not any(s.startswith("model_reasoning_effort=") for s in cmd)  # the model's default unless set
+    assert 'model_reasoning_effort="high"' in codex_backend.command(task, "my-model", "high")
 
 
 def test_codex_streams_tools_and_resumes_for_scoring(monkeypatch):

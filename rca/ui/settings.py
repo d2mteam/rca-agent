@@ -22,6 +22,7 @@ DEFAULTS = {
     "claude_code_effort": "",      # --effort for the claude CLI (low ... max); empty: the CLI's default
     "claude_code_use_provider": False,  # pass base URL, key and model to the claude CLI as ANTHROPIC_* variables
     "codex_model": "",               # empty: Codex CLI's default model, using its ChatGPT login
+    "codex_effort": "",              # model_reasoning_effort for Codex (low ... ultra); empty: the model's default
     "use_profile": True,
     "language": "en",              # en: the project's instructions as they are; vi: explain and reason in Vietnamese
     "max_iterations": 80,

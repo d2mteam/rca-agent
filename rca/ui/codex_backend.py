@@ -17,7 +17,7 @@ from rca.ui import events, settings
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def command(task: dict, model: str) -> list[str]:
+def command(task: dict, model: str, effort: str = "") -> list[str]:
     """Build a task-scoped CLI command; the Codex login remains the user's."""
     def config(key, value):
         return ["-c", f"{key}={json.dumps(value)}"]
@@ -27,6 +27,8 @@ def command(task: dict, model: str) -> list[str]:
         args += ["--disable", feature]
     if model.strip():
         args += ["--model", model.strip()]
+    if effort.strip():  # the user's config is ignored, so the model's own default applies otherwise
+        args += config("model_reasoning_effort", effort.strip())
     args += config("mcp_servers.rca.command", sys.executable)
     args += config("mcp_servers.rca.args", ["-m", "rca.ui.mcp_tools"])
     args += config("mcp_servers.rca.env.PYTHONPATH", str(ROOT))
@@ -40,8 +42,9 @@ def command(task: dict, model: str) -> list[str]:
 
 def run_codex(run) -> str:
     """Stream a case/profile session; resume the same Codex thread for answer formatting."""
-    model = settings.load()["codex_model"]
-    args = command(run.task, model)
+    s = settings.load()
+    model = s["codex_model"]
+    args = command(run.task, model, s["codex_effort"])
     run.emit({"kind": "info", "backend": "codex", "model": model or "Codex default"})
     run.emit({"kind": "prompt", "text": run.prompt})
     began, stage, prompt, thread, turn = time.time(), "investigate", run.prompt, None, 0
