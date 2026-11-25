@@ -112,12 +112,16 @@ def baro_ranking(store: Store, window: Window, component: str | None, top: int) 
     con, hm = store.con, _clock(store)
     from rca.core import baro  # optional dependency group "baro"
 
-    split, ranked = baro.rank_series(con, window)
+    split, detected, ranked = baro.rank_series_detail(con, window)
     if component:
         ranked = [r for r in ranked if r.column.startswith(component + "|")]
     print("BARO: BOCPD over all metric series finds the change point; each series is then scored")
     print("max((x - median) / IQR) after it, against the minutes before. onset = first minute scoring 3 or more.")
-    print(f"Change point: {hm(split)}" + ("" if split >= window.start else " (before the window: none inside it)") + "\n")
+    if detected:
+        print(f"Change point: {hm(split)}\n")
+    else:  # the split below is the range start, not something BOCPD found
+        print(f"Change point: none found inside the range; series are scored from the range start ({hm(split)}) "
+              "against the hour before it.\n")
     print(f"{'score':>8}  onset  {'median':>12} {'peak':>12}  series")
     for r in ranked[:top]:
         print(f"{r.score:8.1f}  {hm(r.onset)}  {r.centre:12.2f} {r.peak:12.2f}  {r.column}")

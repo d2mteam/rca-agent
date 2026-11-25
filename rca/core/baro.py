@@ -63,12 +63,20 @@ def rank_series(con: duckdb.DuckDBPyConnection, window: Window, two_sided: bool 
     The score is BARO's max((x - median) / IQR) after the split, with an IQR of 0
     counting as 1; onset is the first row after the split scoring 3 or more.
     """
+    split_time, _, ranked = rank_series_detail(con, window, two_sided)
+    return split_time, ranked
+
+
+def rank_series_detail(con: duckdb.DuckDBPyConnection, window: Window,
+                       two_sided: bool = False) -> tuple[int, bool, list[Ranked]]:
+    """As rank_series, plus whether BOCPD found the split inside the window (False: the window start is used)."""
     data = minute_table(con, window.start - 3600, window.end)  # every component in the data, not only the answerable ones
     window_rows = [i for i, t in enumerate(data["time"]) if t >= window.start]
     # bocpd reports a change first seen in row i as i + 1, and always reports len(data).
     changed_rows = [i - 1 for i in bocpd(data) if i < len(data)]
     change_points = [i for i in changed_rows if data["time"].iloc[i] >= window.start]
-    split = change_points[0] if change_points else window_rows[0]
+    detected = bool(change_points)
+    split = change_points[0] if detected else window_rows[0]
     split_time = int(data["time"].iloc[split])
 
     times = data["time"].to_numpy()[split:]
@@ -82,4 +90,4 @@ def rank_series(con: duckdb.DuckDBPyConnection, window: Window, two_sided: bool 
         peak = int(np.argmax(scores))
         onset = next((i for i, s in enumerate(scores) if s >= 3), peak)
         ranked.append(Ranked(column, float(scores[peak]), int(times[onset]), float(b[peak]), centre))
-    return split_time, sorted(ranked, key=lambda r: r.score, reverse=True)
+    return split_time, detected, sorted(ranked, key=lambda r: r.score, reverse=True)
