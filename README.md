@@ -10,8 +10,7 @@ bộ dữ liệu [OpenRCA](https://github.com/microsoft/OpenRCA).
 - [ENVIRONMENTS.md](ENVIRONMENTS.md): chạy Online Boutique và Sock Shop, bơm lỗi, tạo case;
 - [OTEL.md](OTEL.md): chạy OpenTelemetry Demo.
 
-Sau phần chạy nhanh và phần agent hoạt động thế nào, các mục 1–4 đi sâu vào bài toán, bộ dữ liệu OpenRCA,
-từng công cụ, các thuật toán và lịch sử các kết quả.
+Các mục 1–3 mô tả bài toán và bộ dữ liệu OpenRCA, từng công cụ, và các thuật toán bên dưới.
 
 **Chạy nhanh** trên một hệ tự chạy:
 
@@ -31,135 +30,74 @@ Muốn thử nhanh trong khoảng 2 giờ thì thêm
 
 ## Agent hoạt động như thế nào
 
-Agent là một LLM (Claude Code, Codex hoặc Claude API) chạy trong một tiến trình riêng. Nó **chỉ có các tool của
-project**: không có shell, không đọc được file. Mọi thứ nó biết về hệ thống đều đến từ kết quả của tool. Phần dưới đây
-mô tả đúng theo code: [rca/ui/agents.py](rca/ui/agents.py), [rca/ui/toolspec.py](rca/ui/toolspec.py),
-[rca/ui/mcp_tools.py](rca/ui/mcp_tools.py), [rca/ui/codex_backend.py](rca/ui/codex_backend.py).
-
-### Một phiên, từ đầu đến cuối
+Agent là một LLM được giao một sự cố và một bộ công cụ phân tích. Nó tự quyết định dùng công cụ nào, đọc kết quả,
+suy luận, rồi lặp lại cho tới khi đủ bằng chứng để kết luận. Agent không có shell và không đọc được file: mọi thông tin
+về hệ thống đều đến từ kết quả của công cụ.
 
 ```mermaid
-sequenceDiagram
-    participant S as Server UI<br/>(server.py App.start)
-    participant R as Run<br/>(agents.py)
-    participant L as LLM CLI<br/>(claude -p / codex exec)
-    participant M as MCP server<br/>(mcp_tools.py)
-    participant T as toolspec.call
-    participant C as python -m rca tool
-    S->>R: case_task() + instructions(câu hỏi), hàng đợi mỗi lần một phiên
-    R->>L: mở tiến trình: chỉ có server MCP "rca", tắt mọi tool có sẵn
-    R->>L: tin nhắn 1: PROMPT (câu hỏi + 6 bước SRE)
-    loop mỗi lần model quyết định gọi tool
-        L->>M: tools/call(tên, start, end, previous, hypothesis, expect, ...)
-        M->>T: call(task, tên, args)
-        alt thiếu previous / hypothesis / expect
-            T-->>L: lỗi "not run: say ... first"
-        else đủ
-            T->>C: subprocess, timeout 600 s
-            C-->>T: bảng kết quả (stdout)
-            T-->>L: filter/head/tail, cắt ở 40.000 ký tự
-        end
-    end
-    L-->>R: hết lượt (sự kiện done): văn bản kết luận
-    R->>R: _after_turn("investigate")
-    opt Settings bật "Agent phản biện"
-        R->>R: _review(): Run mới, phiên mới, prompt REVIEW
-        Note over R: agent phản biện đi đúng vòng tool như trên,<br/>rồi trả lời UPHELD hoặc REFUTED
-        R->>L: tin nhắn REVISE (lời phản biện)
-        L-->>R: kết luận sau khi xem xét
-    end
-    R->>L: tin nhắn answer_format.request: khai lại bằng JSON
-    L-->>R: JSON
-    R->>R: parse, sai định dạng thì gửi correction một lần
-    R->>S: record(đáp án) rồi finish(trạng thái)
+flowchart LR
+    Q["Câu hỏi:<br/>khoảng thời gian có sự cố"] --> P["Agent đặt giả thuyết<br/>và chọn công cụ"]
+    P --> T["Công cụ chạy trên dữ liệu<br/>và trả về một bảng ngắn"]
+    T --> D["Agent đọc kết quả,<br/>giữ hoặc bỏ giả thuyết"]
+    D -- "chưa đủ bằng chứng" --> P
+    D -- "đủ bằng chứng" --> K["Kết luận"]
+    K --> V{"Có bật<br/>phản biện?"}
+    V -- "có" --> R["Agent thứ hai kiểm lại<br/>kết luận trên dữ liệu"]
+    R --> F["Agent điều tra xem xét<br/>lời phản biện và chốt lại"]
+    V -- "không" --> A["Câu trả lời"]
+    F --> A
 ```
 
-### Các giai đoạn trong `Run._after_turn`
+**Đầu vào của agent.** Câu hỏi chỉ cho biết sự cố xảy ra trong khoảng thời gian nào. Nó không nêu thành phần lỗi
+hay nguyên nhân. Kèm theo câu hỏi là danh sách công cụ, và một quy trình điều tra theo cách các đội SRE vẫn làm
+(sách Google SRE, chương "Effective Troubleshooting", cùng hai phương pháp RED và USE):
 
-Mỗi khi model trả lời xong mà không gọi tool nữa (một **lượt**), `_after_turn(stage, text)` quyết định giai đoạn
-tiếp theo và tin nhắn gửi vào:
+1. **Triage:** triệu chứng là gì, nặng tới đâu, bắt đầu từ lúc nào.
+2. **RED, từ trên xuống:** với từng thành phần trên đường đi của request, xem lượng request, lỗi và độ trễ.
+3. **USE, từ dưới lên:** với từng tài nguyên (CPU, bộ nhớ, đĩa, mạng) của mọi thành phần, xem mức sử dụng, mức bão
+   hòa và lỗi.
+4. **Diagnose:** ghi ra các nguyên nhân có thể giải thích được những gì đã thấy.
+5. **Test:** chọn công cụ để phân biệt các nguyên nhân đó với nhau.
+6. **Conclude:** nêu nguyên nhân, cách nó dẫn tới triệu chứng, bằng chứng, và những gì chưa chắc.
 
-```mermaid
-stateDiagram-v2
-    [*] --> investigate: PROMPT
-    investigate --> revise: phản biện bật, có lời phản biện (gửi REVISE)
-    investigate --> format: phản biện tắt (gửi answer_format.request)
-    revise --> format: gửi answer_format.request
-    format --> fix: JSON sai định dạng (gửi answer_format.correction)
-    format --> [*]: đúng định dạng, record()
-    fix --> [*]: record() dù còn lỗi
-```
+Đây là một phương pháp, không phải thứ tự bắt buộc: agent có thể lặp lại, bỏ qua hoặc quay lại một bước.
 
-Cả ba backend dùng chung `_after_turn`. Chúng khác nhau ở cách giữ phiên:
+**Mỗi lần gọi công cụ**, agent tự chọn khoảng thời gian muốn xem, có thể là bất kỳ lúc nào trong dữ liệu. Nó cũng
+phải ghi ba điều:
+- lần gọi trước cho thấy gì;
+- lần này kiểm giả thuyết nào;
+- kết quả nào sẽ ủng hộ, kết quả nào sẽ bác bỏ giả thuyết đó.
 
-| Backend | Cách chạy | Một lượt kết thúc khi |
-|---|---|---|
-| `claude_code` | **một** tiến trình `claude -p --input-format stream-json --output-format stream-json` cho cả phiên. Tin nhắn ghi vào stdin; đóng stdin là kết thúc. Cờ chạy: `--tools ""` (không có tool có sẵn nào), `--strict-mcp-config --mcp-config {rca}`, `--allowedTools mcp__rca`, `--setting-sources ""`, `--no-session-persistence` | CLI in ra sự kiện `result` (`done`) |
-| `codex` | mỗi lượt một tiến trình `codex exec --json --ignore-user-config --sandbox read-only`, tắt `shell_tool`, `unified_exec`, `apps`, `plugins` và `multi_agent`. Lượt sau dùng `resume <thread>`. Chạy trong một thư mục tạm, để không nạp hướng dẫn nào của repo | tiến trình thoát với `turn.completed` |
-| `api` | vòng lặp Anthropic SDK trong `_api_turn`: gọi model, chạy mọi `tool_use` qua `toolspec.call`, trả `tool_result`. Tối đa `max_iterations` (80) lần gọi model cho phần điều tra và phần xem xét lại, 4 lần cho phần khai lại | model trả lời mà không có `tool_use` |
+Lần gọi thiếu một trong ba điều này sẽ bị từ chối. Agent cũng có thể gom nhiều công cụ vào một lần gọi, và lọc bớt
+kết quả (giống `grep`, `head` và `tail` trong shell).
 
-Server cho phép mỗi lần chỉ một phiên chạy, vì mỗi tool có thể dùng hết các core của máy.
+**Phản biện (tùy chọn).** Khi bật, một agent thứ hai chạy trong một phiên riêng. Nó đọc những gì agent điều tra đã
+viết, lý do của từng lần gọi công cụ và kết luận, rồi tự kiểm lại bằng cùng bộ công cụ. Câu trả lời của nó là "giữ
+nguyên" hoặc "bác bỏ", kèm lý do. Agent điều tra nhận lời phản biện một lần, xem xét, rồi chốt câu trả lời.
 
-### Model nhận được gì
+**Chạy bằng gì.** Agent chạy được bằng Claude Code CLI, Codex CLI hoặc Claude API. Cả ba dùng chung bộ công cụ qua một
+server MCP. Agent phản biện có thể dùng một backend khác với agent điều tra, ví dụ Claude điều tra và Codex phản
+biện. Chọn backend trong trang Settings của giao diện web. Mã nguồn: [rca/ui/agents.py](rca/ui/agents.py),
+[rca/ui/toolspec.py](rca/ui/toolspec.py).
 
-1. **Prompt** (`PROMPT`): câu hỏi của case (chỉ nói khoảng thời gian có sự cố), một câu giới thiệu các tool, và quy
-   trình 6 bước theo sách Google SRE ("Effective Troubleshooting") cùng RED và USE:
-   1. Triage;
-   2. Examine top-down (RED);
-   3. Examine bottom-up (USE, với mọi tài nguyên của mọi thành phần);
-   4. Diagnose;
-   5. Test;
-   6. Conclude.
+### Công cụ
 
-   Prompt ghi rõ đây là phương pháp, không phải thứ tự gọi bắt buộc. Nếu chọn tiếng Việt thì thêm một câu yêu cầu viết
-   câu trả lời bằng tiếng Việt. Ngoài ra không có gì khác: không có đáp án, không có danh sách thành phần, không nói sẽ
-   chấm thế nào.
-2. **Danh sách tool** (`toolspec.definitions`). Mỗi tool có mô tả và schema JSON:
-   - bắt buộc: `start`, `end` (agent tự chọn khoảng thời gian, bất kỳ lúc nào trong dữ liệu của hệ), và ba trường lý do
-     `previous`, `hypothesis`, `expect`;
-   - tham số riêng của từng tool, ví dụ `component`, `pattern`, `grep`, `value`;
-   - tùy chọn `filter`, `head`, `tail` để cắt bớt kết quả, giống `grep`, `head`, `tail` trong shell;
-   - `batch`: chạy tối đa 20 tool liền nhau trong một lần gọi. Ba trường lý do chỉ ghi một lần cho cả batch.
+Mỗi công cụ so dữ liệu của khoảng thời gian agent chọn với giờ ngay trước đó, rồi in ra một bảng ngắn. Công cụ chỉ
+báo cái gì khác bình thường, không kết luận nguyên nhân.
 
-   Mã case không nằm trong schema. Server tự điền nó, và chỉ dùng nó để biết đang ở hệ nào.
-3. **Kết quả tool**: đúng bảng mà lệnh `python -m rca tool --start S --end E <tool> <case> ...` in ra. Nếu tool lỗi,
-   kết quả có `is_error`, và model đọc được thông báo lỗi.
-
-### Các tool
-
-Mức "bình thường" của mọi tool là giờ ngay trước khoảng mà agent chọn. Mô tả của mỗi tool chỉ nói nó đọc dữ liệu nào
-và tính gì, không khuyên cách đọc kết quả.
-
-| Tool | Cho biết gì |
+| Công cụ | Cho biết gì |
 |---|---|
 | `overview` | KPI ở điểm vào theo từng phút; thành phần nào có metric, log, trace; thành phần nào trace không phủ tới; tóm tắt chỗ lệch RED |
-| `red` | lưu lượng, lỗi và độ trễ của mọi thành phần theo từng phút (số dòng log, dòng HTTP 5xx, số span, span lỗi, thời lượng span); đánh dấu các phút tăng hoặc tụt |
+| `red` | lưu lượng, lỗi và độ trễ của mọi thành phần theo từng phút, lấy từ log và trace; đánh dấu các phút tăng hoặc tụt |
 | `calls` | các cặp bên gọi và bên được gọi trong trace: số lời gọi và thời lượng |
-| `series` | giá trị từng phút của các metric của một thành phần (pattern rỗng: liệt kê tên mọi metric) |
-| `logs` | số dòng log mỗi phút và vài dòng mẫu; với `value`, lấy một con số trong dòng log rồi tính trung vị và p95 theo phút |
+| `series` | giá trị từng phút của các metric của một thành phần |
+| `logs` | số dòng log mỗi phút và vài dòng mẫu; hoặc một con số trong dòng log (ví dụ thời gian phản hồi), tính trung vị và p95 theo phút |
 | `baro` | BARO: tìm điểm thay đổi trên KPI, rồi xếp hạng mọi metric theo mức lệch |
 | `exclusive` | thời gian xử lý riêng của từng thành phần, lấy từ trace |
 | `traces` | MicroRank: thành phần hay có mặt trong các trace chậm hoặc lỗi |
 | `onset` | một thành phần bắt đầu lệch lúc nào, và các thành phần gọi nó lệch lúc nào |
 
-Chạy một tool bằng tay, không cần case: `uv run python -m rca --system Boutique inspect --start "YYYY-MM-DD HH:MM"
---end "..." red`.
-
-### Agent phản biện
-
-`_review()` chạy khi Settings đặt `review_backend` là `codex`, `claude_code` hoặc `api`:
-- **Nó tạo một `Run` mới** với backend đó và cùng task, tức là cùng bộ tool, cùng hệ, nhưng một phiên hoàn toàn mới.
-- **Prompt `REVIEW`** gồm:
-  - câu hỏi;
-  - `trace()` của agent điều tra: những gì nó đã viết, phần thinking nhìn thấy được, và từng lần gọi tool kèm tham số
-    và ba trường lý do. Không kèm kết quả của tool;
-  - kết luận của agent điều tra.
-
-  Agent phản biện được yêu cầu kiểm từng bước trên dữ liệu và mở đầu câu trả lời bằng UPHELD hoặc REFUTED.
-- **Nó chạy ngay trong luồng của agent điều tra.** Agent điều tra đứng chờ.
-- **Câu trả lời cuối của nó được gửi lại agent điều tra trong tin nhắn `REVISE`, đúng một lần.**
-- **Trên UI**, sự kiện của agent phản biện được đánh dấu `review`, nên trang phiên hiện các bước của nó với ký hiệu
-  "R". Những sự kiện này không được đưa vào `trace()` của agent điều tra.
+Mục 2.5 mô tả chi tiết từng công cụ, mục 3 giải thích các thuật toán.
 
 ## 1. Giới thiệu
 
@@ -203,13 +141,8 @@ phân tích. Mỗi công cụ là một lệnh chạy trên terminal. Nó đọc
 thời gian cần điều tra, so với lúc hệ thống chạy bình thường, rồi in ra một bảng
 ngắn, chỉ vài chục dòng.
 
-LLM đóng vai một kỹ sư vận hành. Nó tự chọn chạy công cụ nào, đọc bảng kết quả,
-đặt giả thuyết, kiểm tra giả thuyết, rồi nộp đáp án.
-
-Một LLM làm việc theo cách này gọi là **agent**: nó không trả lời một lần là xong,
-mà được chạy lệnh, xem kết quả, quyết định bước tiếp theo, và lặp lại tới khi có
-đáp án. Agent trong project là Claude Sonnet, chạy trong Claude Code, một công cụ
-của Anthropic cho phép LLM chạy lệnh trên máy tính.
+Agent (Claude Code, Codex hoặc Claude API) tự chọn chạy công cụ nào, đọc bảng kết quả,
+đặt giả thuyết, kiểm tra giả thuyết, rồi đưa ra câu trả lời.
 
 ```text
  dữ liệu giám sát của OpenRCA (file CSV, hàng GB)
@@ -229,11 +162,8 @@ của Anthropic cho phép LLM chạy lệnh trên máy tính.
 Năm thành phần của project:
 
 1. **Chuẩn hóa dữ liệu.** Mỗi hệ thống trong OpenRCA có định dạng file riêng.
-   Project đổi tất cả về cùng bốn bảng: KPI nghiệp vụ, metric, trace và log.
-   - Dữ liệu được lưu dạng **Parquet**, một định dạng file đọc nhanh hơn CSV
-     nhiều lần.
-   - **DuckDB** là một thư viện cơ sở dữ liệu chạy ngay trong chương trình. Nó
-     cho phép viết SQL trên các file đó mà không cần cài máy chủ database.
+   Project đổi tất cả về cùng bốn bảng: KPI nghiệp vụ, metric, trace và log, lưu
+   dạng Parquet và truy vấn bằng DuckDB.
 2. **Công cụ phân tích.** Mỗi công cụ là một lệnh
    `python -m rca tool <tên công cụ> <mã câu hỏi>`, chia làm ba nhóm:
    - **Xem dữ liệu:** in số liệu đã gom theo từng phút. Ví dụ, `overview` in số
@@ -247,23 +177,11 @@ Năm thành phần của project:
    Công cụ chỉ báo **cái gì khác bình thường**, không kết luận nguyên nhân. Ví dụ,
    công cụ có thể báo "CPU của Tomcat02 tăng từ 27% lên 80%", nhưng không nói
    "vậy lỗi là CPU". Việc kết luận là của LLM.
-3. **Vòng giả thuyết.** Để agent không chốt ngay thứ đầu tiên trông đáng ngờ, nó
-   phải làm ba bước:
-   - ghi ra các nguyên nhân có thể (máy + lý do). Mỗi nguyên nhân kèm hai dự đoán:
-     nếu đúng thì công cụ sẽ cho thấy gì, nếu sai thì sẽ cho thấy gì;
-   - chạy công cụ để kiểm từng nguyên nhân;
-   - đánh dấu nguyên nhân nào được bằng chứng ủng hộ, nguyên nhân nào bị bác.
-
-   Lệnh nộp đáp án sẽ từ chối, nếu chưa có ít nhất một giả thuyết được ủng hộ và
-   một giả thuyết khác đã bị bác.
-4. **Hồ sơ hệ thống (đã bỏ ngày 26/11).** Trước đây, một agent khác viết hồ sơ hệ
-   thống từ các "cửa sổ khỏe", tức các khoảng 30 phút cách xa mọi câu hỏi, và agent
-   giải câu hỏi đọc hồ sơ này trước khi bắt đầu. Cách này đã bị bỏ, vì ba lý do.
-   Một, "khỏe" chỉ có nghĩa là không có nhãn ở gần, mà nhãn của OpenRCA không phủ
-   hết các sự cố thật. Hai, hồ sơ chứa những phán đoán viết sẵn ("là nhiễu", "là
-   bình thường") mà model đọc rồi làm theo, không kiểm lại. Ba, hồ sơ cố định và
-   nằm trong ngữ cảnh suốt cả phiên. Giờ agent chỉ có công cụ và dữ liệu; mức bình
-   thường do công cụ tính, còn phán đoán là việc của model.
+3. **Quy trình điều tra.** Agent điều tra theo quy trình của SRE (Triage, RED, USE,
+   Diagnose, Test, Conclude), và mỗi lần gọi công cụ phải ghi rõ đang kiểm giả thuyết
+   nào. Xem phần "Agent hoạt động như thế nào" ở trên.
+4. **Phản biện (tùy chọn).** Một agent thứ hai kiểm lại kết luận trên cùng dữ liệu
+   trước khi agent điều tra chốt câu trả lời.
 5. **Làm mù và chấm điểm.** Để kết quả công bằng, agent giải câu hỏi chỉ được chạy
    công cụ. Nó không được mở file đáp án, mã nguồn hay kết quả cũ.
    - Đáp án được chấm theo đúng luật của OpenRCA (mục 1.5).
@@ -272,38 +190,23 @@ Năm thành phần của project:
      kê chỉ trả lời thời điểm và thành phần. Chúng không đoán lý do, vì muốn đoán
      thì phải viết tay luật về ý nghĩa của từng metric.
 
-Mã nguồn của project chỉ gồm phần chuẩn hóa dữ liệu, các công cụ và bộ chấm điểm.
-Agent được khởi chạy riêng, bên ngoài mã nguồn.
+Mã nguồn gồm phần chuẩn hóa dữ liệu, các công cụ, phần chạy agent (`rca/ui/`) và bộ
+chấm điểm.
 
 ### 1.3 Bộ dữ liệu
 
 OpenRCA có ba hệ thống: Bank, Telecom và Market. Project dùng **Bank** là chính,
 đã thử trên **Telecom**, và chưa dùng Market.
 
-Ngày giờ trong câu hỏi, trong đáp án và trong tên thư mục dữ liệu đều theo giờ
-UTC+8. Cột `timestamp` trong các file là **epoch**: số giây (hoặc mili giây) tính
-từ 00:00 ngày 1/1/1970 giờ UTC, cách máy tính thường dùng để lưu thời điểm. Ví dụ,
-1615219200 là 2021-03-09 00:00 giờ UTC+8.
+Ngày giờ trong câu hỏi, đáp án và tên thư mục dữ liệu theo giờ UTC+8. Cột
+`timestamp` là epoch (giây hoặc mili giây, tùy file).
 
 Dữ liệu của mỗi hệ thống nằm trong các thư mục theo ngày, ví dụ
 `Bank/telemetry/2021_03_09/`, mỗi thư mục có ba thư mục con `metric/`, `trace/`
 và `log/`.
 
-#### Ba loại dữ liệu giám sát (telemetry)
-
-- **Metric:** chuỗi số theo thời gian. Ví dụ: % CPU của Tomcat01, khoảng mỗi phút
-  một giá trị.
-- **Log:** các dòng chữ do phần mềm tự ghi ra. Ví dụ: một dòng access log cho mỗi
-  request, hoặc một dòng mỗi lần JVM dọn bộ nhớ (GC).
-- **Trace:** hành trình của một request qua các máy. Một trace gồm nhiều **span**.
-  Mỗi span là một đoạn công việc trên một máy, có thời lượng, và trỏ tới span cha
-  (span đã gọi nó). Nối span con với span cha sẽ biết máy nào gọi máy nào, và mỗi
-  bước mất bao lâu.
-
-Hai khái niệm dùng xuyên suốt:
-
-- **component:** tên một máy hoặc dịch vụ. Trong dữ liệu, cột này tên là `cmdb_id`.
-- **KPI:** tên một loại metric, ví dụ `OSLinux-CPU_CPU_CPUCpuUtil` là % CPU.
+Trong dữ liệu, tên máy hoặc dịch vụ (component) nằm ở cột `cmdb_id`, tên metric
+(KPI) ở cột `kpi_name`, ví dụ `OSLinux-CPU_CPU_CPUCpuUtil` là % CPU.
 
 #### Hệ Bank
 
@@ -428,9 +331,8 @@ os_021, os_022 (OSB, cổng vào) ──> docker_00x ⇄ docker_00y ──JDBC�
 - `OSB`: điểm request đi vào hệ thống;
 - `CSF`, `RemoteProcess`, `FlyRemote`, `LOCAL`: lời gọi giữa các docker, và việc
   xử lý bên trong một docker;
-- `JDBC`: docker truy vấn database. JDBC là cách một chương trình Java kết nối tới
-  database. Tên database được gọi nằm ở cột `dsName`, vì bản thân database không
-  ghi span.
+- `JDBC`: docker truy vấn database. Tên database được gọi nằm ở cột `dsName`, vì
+  bản thân database không ghi span.
 
 #### Nhãn: `record.csv`
 
@@ -535,9 +437,8 @@ Cách ghép tốt nhất là A với sự cố 2 và B với sự cố 1:
 Câu này được 4/6 ô, tức 0,67 điểm, và **không** được tính là giải đúng. Nếu agent
 chỉ trả lời một nguyên nhân, câu này được 0 điểm.
 
-Agent trả lời bằng lệnh
-`rca tool submit <ca> --time "YYYY-MM-DD HH:MM:SS" --component X --reason "..."`,
-mỗi lệnh một nguyên nhân. Đáp án được ghi vào `runs/<run>/predictions.jsonl`, và
+Sau khi trả lời tự do, agent được yêu cầu khai lại câu trả lời dưới dạng JSON theo
+danh sách máy và lý do của hệ. Đáp án được ghi vào `runs/<run>/predictions.jsonl`, và
 `python -m rca score` chấm file này.
 
 ## 2. Pipeline: từ dữ liệu tới đáp án
@@ -590,8 +491,8 @@ tiện theo dõi.
 
 #### Bước 0. Đọc hồ sơ hệ thống
 
-Phiên này chạy khi project còn hồ sơ hệ thống (đã bỏ ngày 26/11, xem mục 1.2).
-Agent đọc `profiles/bank.md`. File này cho nó biết ba điều:
+Phiên dưới đây ghi lại từ một phiên bản trước của project, khi agent còn đọc một hồ sơ hệ thống
+(`profiles/bank.md`) và dùng vòng giả thuyết. File này cho nó biết ba điều:
 
 - máy nào gọi máy nào;
 - máy nào có loại dữ liệu nào;
@@ -822,13 +723,12 @@ Bảng `trace` có thêm hai cột mà dữ liệu gốc không có sẵn:
 Nhờ bước này, mọi công cụ phía sau chạy được trên cả Bank lẫn Telecom mà không cần
 biết đang làm với hệ nào.
 
-Code được chia làm ba phần, để đổi nguồn dữ liệu (dữ liệu ghi sẵn, app tự chạy, sau
-này là hệ thật) mà không phải sửa công cụ:
+Code được chia làm ba phần, để đổi nguồn dữ liệu mà không phải sửa công cụ:
 
 | Phần | Thư mục | Làm gì | Biết gì |
 |---|---|---|---|
 | Lõi | [rca/core/](rca/core/) | bốn bảng trên, các công cụ, BARO, MicroRank, onset, exclusive time | chỉ biết kho dữ liệu và khoảng thời gian |
-| Nhận dữ liệu | [rca/ingest/](rca/ingest/) | đưa dữ liệu của từng nguồn về bốn bảng: OpenRCA (Bank, Telecom, Market), OpenTelemetry Demo tự chạy | biết định dạng của nguồn mình |
+| Nhận dữ liệu | [rca/ingest/](rca/ingest/) | đưa dữ liệu của từng nguồn về bốn bảng: OpenRCA (Bank, Telecom, Market), và file OTLP của các hệ tự chạy (Online Boutique, Sock Shop, OpenTelemetry Demo) | biết định dạng của nguồn mình |
 | Đề bài và chấm | [rca/openrca/](rca/openrca/) | câu hỏi, danh sách đáp án, bộ chấm, baseline của OpenRCA | biết OpenRCA |
 
 Mỗi kho có một file `store.json` do bước chuẩn bị ghi ra: tên hệ, múi giờ và cách các
@@ -851,7 +751,7 @@ agent gõ lệnh:  python -m rca tool overview bank-114
                   │     so sánh, tính điểm, sắp xếp
                   │  4. in kết quả ra màn hình dưới dạng bảng chữ, rồi kết thúc
                   ▼
-agent đọc bảng chữ đó, giống như người đọc kết quả một lệnh trên terminal
+agent đọc bảng chữ đó
 ```
 
 Ba điều cần biết:
@@ -859,31 +759,18 @@ Ba điều cần biết:
 - **Agent chỉ thấy những gì được in ra.** Mọi tính toán ở giữa không tới được
   agent. Ví dụ, BARO dựng một bảng 90 phút × 1 670 chuỗi số, nhưng chỉ in ra 20
   dòng đầu của bảng xếp hạng.
-- **Mỗi lệnh chạy độc lập.** Chạy xong là thoát, không nhớ gì từ lệnh trước. Thứ
-  duy nhất được lưu lại giữa các lệnh là sổ giả thuyết và đáp án đã nộp.
-- **"Lúc bình thường" là một giờ ngay trước khoảng thời gian của câu hỏi.** Với câu
-  hỏi 16:00–16:30, đó là 15:00–16:00. Riêng ở Bank, nếu giờ đó không có dữ liệu
-  KPI nghiệp vụ, `overview`, `calls` và `series` lấy cùng giờ của ngày 2021-03-05,
-  một ngày không có sự cố.
+- **Mỗi lệnh chạy độc lập.** Chạy xong là thoát, không nhớ gì từ lệnh trước.
+- **"Lúc bình thường" là một giờ ngay trước khoảng thời gian được xem.** Với khoảng
+  16:00–16:30, đó là 15:00–16:00.
 
 ### 2.4 Vài khái niệm thống kê dùng trong các công cụ
 
-Các công cụ thống kê đều làm cùng một việc: so một giá trị với mức bình thường
-của chính nó, và cho một **điểm lệch**. Điểm càng cao thì càng khác thường.
+Các công cụ thống kê so một giá trị với mức bình thường của chính nó và cho một
+**điểm lệch**:
 
-- **Trung vị (median):** giá trị đứng giữa khi sắp các giá trị theo thứ tự. Khác
-  với trung bình, nó không bị kéo đi bởi vài giá trị đột biến.
-- **IQR:** khoảng cách giữa giá trị ở vị trí 25% và ở vị trí 75% khi sắp theo thứ
-  tự. Nó cho biết lúc bình thường giá trị dao động rộng hay hẹp.
-- **Điểm lệch** = (giá trị − trung vị) / IQR.
-
-  Ví dụ: lúc bình thường CPU của một máy có trung vị 26% và IQR 2%. Một phút CPU
-  lên 76% thì điểm lệch là (76 − 26) / 2 = 25. Lệch 25 lần độ dao động thường
-  ngày là rất bất thường. Các công cụ thường coi điểm từ 3 trở lên là đáng chú ý.
-- **z-score:** giống điểm lệch, nhưng dùng trung bình và độ lệch chuẩn thay cho
-  trung vị và IQR.
-- **Phân vị 99 (p99):** giá trị mà 99% số mẫu nằm dưới nó. Ví dụ, "chậm hơn p99"
-  nghĩa là chậm hơn 99% số request lúc bình thường.
+- **Điểm lệch** = (giá trị − trung vị) / IQR, so với giờ trước đó. Các công cụ
+  thường coi điểm từ 3 trở lên là đáng chú ý.
+- **z-score:** như trên, nhưng dùng trung bình và độ lệch chuẩn.
 
 Một điểm yếu chung: nếu lúc bình thường một chuỗi gần như không đổi, IQR gần bằng
 0, và chỉ một thay đổi rất nhỏ cũng cho điểm lệch rất lớn. Vì vậy agent phải nhìn
@@ -891,14 +778,14 @@ cả giá trị thật, không chỉ nhìn điểm.
 
 ### 2.5 Từng công cụ
 
-Mọi ví dụ đầu ra dưới đây lấy từ câu hỏi bank-114 ở mục 2.1. Nếu thấy khó hiểu các thuật toán BARO, exclusive time, MicroRank và onset, hãy đọc chương 3 trước.
+Các ví dụ đầu ra lấy từ câu hỏi bank-114 ở mục 2.1, trừ khi ghi khác. Chương 3 giải thích các thuật toán.
 
 #### `question <câu hỏi>`: đề bài là gì?
 
 - **Nhận vào:** dòng của câu hỏi trong `query.csv`.
 - **Trả ra:** đề bài, khoảng thời gian, danh sách máy và lý do được phép trả lời,
-  danh sách công cụ, và luật của vòng giả thuyết. Agent luôn chạy lệnh này đầu
-  tiên.
+  và danh sách công cụ. Chỉ dùng khi chạy agent từ dòng lệnh; trên giao diện web,
+  agent nhận câu hỏi ngay trong prompt.
 
 #### `overview <câu hỏi>`: người dùng có bị ảnh hưởng không, từ phút nào?
 
@@ -938,16 +825,14 @@ server, database hay cache thường chỉ có log và metric. Công cụ này l
 cứ thứ gì máy đó để lại:
 
 - số dòng log mỗi phút, cho từng loại log;
-- số dòng có mã HTTP 5xx, với những log có ghi mã trạng thái (access log). Đây là
-  chỗ duy nhất công cụ đọc nghĩa trong log, và đó là nghĩa của chính HTTP;
+- số dòng có mã HTTP 5xx, với những log có ghi mã trạng thái (access log);
 - số span mỗi phút, số span lỗi (khi dữ liệu có ghi, như OTel Demo), thời lượng span
   trung bình;
 - với mỗi điểm vào của hệ thống: số request, % lỗi, thời gian phản hồi.
 
 Phút nằm trong một đợt tăng hay tụt được đánh dấu ↑/↓. Phép kiểm là phép của `onset`
 (so với 15 phút trước đó), nhưng xét cả hai chiều, vì lưu lượng tụt cũng là thay đổi.
-Thời gian phản hồi ghi trong dòng log không có vị trí chuẩn, nên không
-được tự đọc; dùng `logs --value`.
+Thời gian phản hồi ghi trong dòng log không được tự đọc; dùng `logs --value`.
 
 #### `calls <câu hỏi>`: lời gọi giữa hai máy nào bị chậm đi hay ít đi?
 
@@ -987,8 +872,7 @@ Metric này chỉ có một giá trị mỗi 5 phút.
 - **Trả ra:** số dòng log mỗi phút theo từng loại log, và vài dòng mẫu (mặc định
   10 dòng). Với `--value`, agent chỉ ra một con số trong dòng log (nhóm đầu tiên
   của REGEX), ví dụ thời gian phản hồi, và công cụ trả trung vị và p95 của con số
-  đó theo từng phút, kèm mức của giờ trước. Agent tự quyết con số đó là gì, công cụ
-  chỉ tính.
+  đó theo từng phút, kèm mức của giờ trước.
 
 ```text
   gc: 16:00=1 16:01=1 ... 16:21=1 16:23=36 16:24=56 16:25=53 16:26=50 16:27=51 16:28=24 16:29=2
@@ -1004,13 +888,13 @@ viện do chính nhóm tác giả công bố. Phương pháp này có hai bướ
 **thời điểm hệ thống đổi trạng thái**. Bước hai so mọi metric trước và sau thời
 điểm đó.
 
-- **Nhận vào:** mọi metric của 14 máy trong danh sách đáp án, và KPI nghiệp vụ,
-  từ 1 giờ trước tới hết 30 phút cần điều tra.
+- **Nhận vào:** mọi metric của mọi máy, và KPI nghiệp vụ, từ 1 giờ trước tới hết
+  khoảng cần điều tra.
 - **Làm gì:**
   1. Xếp tất cả thành một bảng: mỗi dòng là một phút, mỗi cột là một chuỗi số.
      Ở bank-114, bảng có 90 dòng × 1 670 cột.
-  2. Chạy **BOCPD**, một phương pháp thống kê tìm thời điểm một chuỗi số đổi
-     hành vi, trên các cột thời gian phản hồi và tỉ lệ lỗi của service. Thời điểm
+  2. Chạy **BOCPD** (tìm điểm thay đổi) trên các cột thời gian phản hồi và tỉ lệ
+     lỗi của service. Thời điểm
      đổi đầu tiên nằm trong 30 phút là **mốc chia**. Nếu không tìm thấy, mốc chia
      là đầu khoảng 30 phút.
   3. Với mỗi cột, tính điểm lệch (mục 2.4) của từng phút sau mốc chia, so với các
@@ -1087,8 +971,7 @@ bất thường mà ít trong nhóm bình thường thì đáng nghi.
      - **bình thường:** còn lại.
 
      Ở bank-114: 3 477 request bất thường và 48 005 request bình thường.
-  4. Chạy **PageRank**, thuật toán mà Google từng dùng để xếp hạng trang web, trên
-     đồ thị nối request với các máy nó đi qua. Mỗi nhóm chạy một lần, để mỗi máy có
+  4. Chạy **PageRank** trên đồ thị nối request với các máy nó đi qua. Mỗi nhóm chạy một lần, để mỗi máy có
      một điểm trong nhóm bất thường và một điểm trong nhóm bình thường.
   5. Gộp hai điểm bằng công thức **Ochiai**: điểm cao khi máy có mặt nhiều ở nhóm
      bất thường và ít ở nhóm bình thường.
@@ -1142,6 +1025,9 @@ Tomcat02 bất thường từ 16:21–16:22. Hai máy gọi nó, IG01 và IG02, 
 
 #### `hypothesis` và `submit`: ghi giả thuyết và nộp đáp án
 
+Hai lệnh này chỉ có khi chạy agent từ dòng lệnh theo giao thức giả thuyết. Agent trên
+giao diện web không có chúng.
+
 - `hypothesis <câu hỏi> add --component X --reason "..." --if-true "..." --if-false "..."`:
   ghi một nguyên nhân có thể, kèm dự đoán nếu đúng và nếu sai.
 - `hypothesis <câu hỏi> test <số> --status supported|refuted --evidence "..."`:
@@ -1154,9 +1040,8 @@ Tomcat02 bất thường từ 16:21–16:22. Hai máy gọi nó, IG01 và IG02, 
 
 ### 2.6 Đọc kết quả công cụ để khoanh vùng lỗi
 
-Không công cụ nào in ra đáp án. Agent phải tự ghép các bảng lại. Ba cách suy luận
-dưới đây là của agent, dựa trên hiểu biết chung về hệ thống phần mềm và hồ sơ hệ
-thống; chúng không được viết thành luật trong code.
+Không công cụ nào in ra đáp án. Agent phải tự ghép các bảng lại, thường theo ba
+bước:
 
 1. **Tìm thời điểm.** Phút đầu tiên KPI nghiệp vụ xấu đi (`overview`) cho một mốc
    thô. Thời điểm bắt đầu bất thường của máy bị nghi (`onset`) cho mốc chính xác
@@ -1178,14 +1063,9 @@ thống; chúng không được viết thành luật trong code.
      hơn. Trễ mạng làm mọi lời gọi chậm đều nhau. Mất gói làm phần lớn lời gọi bình
      thường, nhưng một phần bị chậm hẳn hoặc thất bại.
 
-Hồ sơ hệ thống giúp loại những dao động trông đáng ngờ nhưng vẫn xảy ra lúc bình
-thường, ví dụ các đợt đọc đĩa ngắn.
+## 3. Các thuật toán
 
-## 3. Các thuật toán, giải thích cho người mới
-
-Chương này giải thích ý tưởng của bốn thuật toán mà các công cụ dùng: exclusive
-time, BARO, MicroRank (dựa trên PageRank) và onset. Không cần biết toán; mỗi thuật
-toán có một ví dụ nhỏ có thể tự tính tay.
+Bốn thuật toán mà các công cụ dùng: exclusive time, BARO, MicroRank và onset.
 
 ### 3.1 Exclusive time: ai thật sự chậm?
 
@@ -1265,22 +1145,15 @@ vài gai đột biến lúc bình thường không làm lệch hai con số này
 - Nếu bước 1 không tìm được điểm thay đổi, BARO lấy đầu khoảng 30 phút làm mốc, và
   mọi kết quả đều tính từ mốc đó.
 - Chuỗi gần như hằng số có IQR rất nhỏ, nên chỉ đổi một chút cũng được điểm khổng lồ.
-  Ví dụ trong hồ sơ hệ thống: một chuỗi đổi từ 58,09 triệu lên 58,13 triệu byte mà
-  được 33 760 điểm.
+  Ví dụ: một chuỗi đổi từ 58,09 triệu lên 58,13 triệu byte mà được 33 760 điểm.
 - Mỗi phút được chấm riêng, nên một gai một phút có thể được điểm cao bằng một sự cố
   kéo dài.
 
 ### 3.3 PageRank và MicroRank: máy nào hay có mặt trong các request bất thường?
 
-**PageRank là gì.** Đây là thuật toán Google từng dùng để xếp hạng trang web. Hãy
-tưởng tượng một người lướt web ngẫu nhiên: ở mỗi trang, họ bấm ngẫu nhiên một link
-để sang trang khác. Thỉnh thoảng (15% số lần), họ bỏ link và nhảy sang một trang bất
-kỳ. Sau rất lâu, trang nào người đó ghé nhiều nhất là trang quan trọng nhất. Một
-trang quan trọng khi có nhiều trang quan trọng khác trỏ tới nó.
-
-**PageRank cá nhân hóa.** Thay vì nhảy sang một trang bất kỳ, người đó luôn nhảy về
-một số **trang xuất phát** chọn trước. Khi đó, điểm của một trang cho biết nó gần
-và liên quan tới các trang xuất phát đến mức nào.
+MicroRank dùng **PageRank cá nhân hóa**: phép nhảy ngẫu nhiên luôn quay về một tập
+nút xuất phát chọn trước, nên điểm của một nút cho biết nó gần các nút xuất phát
+đến mức nào.
 
 **MicroRank áp dụng vào RCA như sau:**
 
@@ -1299,9 +1172,8 @@ và liên quan tới các trang xuất phát đến mức nào.
 4. Gộp hai điểm bằng công thức Ochiai (bên dưới). Điểm của một máy là điểm cao nhất
    trong các bước của nó.
 
-**Công thức Ochiai.** Công thức này mượn từ việc dò lỗi phần mềm: dòng code nào chạy
-trong nhiều bài test hỏng mà ít chạy trong bài test qua, thì đáng nghi. Ở đây thay
-"bài test" bằng request:
+**Công thức Ochiai** (từ spectrum-based fault localization), với request thay cho bài
+test:
 
 ```text
 Ochiai = (số request bất thường có máy đó)
@@ -1328,9 +1200,8 @@ là mỗi lần đếm được nhân với điểm PageRank ở bước 3.
 
 ### 3.4 Onset: máy này bất thường trước hay sau các máy gọi nó?
 
-**Ý tưởng.** Lỗi lan giống domino: máy gây lỗi đổ trước, rồi tới các máy gọi nó. Vì
-vậy, để kiểm giả thuyết "máy X gây lỗi", hãy xem X có bất thường **trước** các máy
-gọi tới X hay không. Nếu một máy gọi X bất thường sớm hơn X, giả thuyết có vấn đề.
+**Ý tưởng.** Lỗi lan từ máy được gọi sang máy gọi. Để kiểm giả thuyết "máy X gây
+lỗi", xem X có bất thường **trước** các máy gọi tới X hay không.
 
 **Cách tìm thời điểm bắt đầu bất thường của một chuỗi số:**
 
@@ -1359,145 +1230,3 @@ chúng. Máy gọi nào bất thường sớm hơn X quá 60 giây sẽ bị đ�
   cũng đang trôi.
 - Không dùng để dò lỗi: quét mọi chuỗi của mọi máy theo cách này thì kết quả bị lấn
   át bởi nhiễu. Công cụ chỉ dùng để kiểm một máy đã bị nghi.
-
-## 4. Tình hình hiện tại
-
-Số liệu trong phần này tính đến ngày 2026-11-19.
-
-### 4.1 Kết quả
-
-**Câu nào dùng để đánh giá.** Trong lúc phát triển, nhóm đã xem đáp án của 40 câu
-hỏi thuộc hai ngày 9/3 và 25/3 để sửa công cụ. Nếu chấm trên chính 40 câu này, kết
-quả sẽ đẹp hơn thực tế. Vì vậy, kết quả chính được tính trên **96 câu còn lại của
-Bank**, những câu chưa từng được dùng để sửa công cụ.
-
-**Bank, 96 câu.** Agent là Claude Sonnet, làm theo vòng giả thuyết và có đọc hồ sơ
-hệ thống. Mỗi agent giải một lô khoảng 10 câu.
-
-| Phương pháp | Giải đúng | Điểm trung bình | Thời điểm đúng | Máy đúng | Lý do đúng |
-|---|---:|---:|---:|---:|---:|
-| Agent | **64/96 (66,7%)** | 72,3% | 65,6% | 85,5% | 63,2% |
-| z-score (thống kê, không LLM, không đoán lý do) | 10/96 (10,4%) | 22,4% | 35,9% | 38,7% | 0% |
-| Đoán ngẫu nhiên | 7/96 (7,3%) | 10,2% | 7,8% | 6,5% | 10,5% |
-
-Ba cột cuối là tỉ lệ ô đúng của từng trường, chỉ tính trên các câu có hỏi trường
-đó.
-
-Trước ngày 21/11, dòng z-score ghi 25/96. Con số đó không phải thống kê thuần.
-Baseline khi ấy dùng một bảng viết tay ánh xạ tên KPI của Bank sang lý do, và một
-phần bảng được rút ra từ việc xem đáp án của các câu dev. Bảng đã bị bỏ. Giờ
-z-score không trả lời lý do, nên mọi câu có hỏi lý do đều bị tính sai.
-
-Theo lý do của sự cố, agent trả lời đúng hoàn toàn được:
-
-| Lý do | Đúng |
-|---|---:|
-| high CPU usage | 20/22 |
-| high disk I/O read usage | 15/18 |
-| network latency | 13/20 |
-| network packet loss | 14/25 |
-| high memory usage | 4/10 |
-| JVM Out of Memory (OOM) Heap | 1/9 |
-| high JVM CPU load | 3/3 |
-| high disk space usage | 2/3 |
-
-**Từng thành phần đóng góp bao nhiêu.** Đây là cùng 30 câu (một phần của 96 câu),
-chạy với các cấu hình khác nhau:
-
-| Cấu hình | Giải đúng |
-|---|---:|
-| z-score (không đoán lý do) | 3/30 |
-| Agent tự do: không có vòng giả thuyết, không có hồ sơ | 15/30 |
-| Agent + vòng giả thuyết | 19/30 |
-| Agent + vòng giả thuyết + hồ sơ hệ thống | 23/30 |
-
-Cấu hình cuối được chạy lại thêm hai lần, và cả hai lần đều ra 23/30. Trong lần
-chạy đủ 96 câu, cũng 30 câu này chỉ được 20/30. Như vậy kết quả của cùng một cấu
-hình có thể dao động khoảng 3 câu trên 30.
-
-**Telecom, 15 câu** (ngày 26–27/5/2020):
-
-| Cấu hình | Giải đúng |
-|---|---:|
-| Agent + vòng giả thuyết, không có hồ sơ (chạy 2 lần) | 7/15, 6/15 |
-| Agent + vòng giả thuyết + hồ sơ hệ thống Telecom | 10/15 |
-| Đoán ngẫu nhiên | 0/15 |
-
-**So với bài báo OpenRCA.** Không so trực tiếp được với con số 11,34% trong bài báo:
-bài báo chấm trên cả ba hệ thống với 335 câu, còn ở đây là 96 câu của Bank, với
-cách làm khác.
-
-### 4.2 Những vấn đề đã gặp và cách khắc phục
-
-**Lịch sử ngắn.** Repo này ban đầu là một công cụ phê duyệt thay đổi hạ tầng, có
-người duyệt (human-in-the-loop); vì vậy thư mục vẫn tên là `human-in-the-loop-infra`.
-Công cụ đó được lưu sang branch `archive/hitl-infra` ngày 29/10/2026. Từ 31/10,
-repo chuyển sang bài toán RCA trên OpenRCA.
-
-#### Về dữ liệu
-
-| Vấn đề | Khắc phục |
-|---|---|
-| Đơn vị thời gian của trace không thống nhất: ngày 5/3 và 9/3 dùng mili giây, ngày 24/3 và 25/3 dùng giây. | Khi chuẩn hóa, đoán đơn vị theo độ lớn của số, rồi đổi tất cả về epoch giây. |
-| Ba ngày 23–25/3, thời điểm bắt đầu của span chỉ chính xác tới giây, nên không xếp được thứ tự các span con. | Exclusive time không dựa vào thứ tự span con, mà lấy thời lượng của span trừ tổng thời lượng các span con. |
-| Mã trace trông như số, nhưng quá lớn so với kiểu số nguyên, nên bị tràn. | Đọc mọi cột mã dưới dạng chữ. |
-| Một số file log có dấu nháy kép nằm sâu trong file, làm trình đọc CSV báo lỗi giữa chừng. | Khai báo rõ quy tắc escape khi đọc CSV. |
-| Một câu hỏi có thể chấm hai sự cố, nên dòng thứ n của `query.csv` không ứng với dòng thứ n của `record.csv`. | Tìm đáp án bằng cách so các trường được chấm với các sự cố nằm trong khoảng thời gian của câu hỏi. |
-| Telecom: mỗi ngày có khoảng 229 span không ghi tên máy, làm `overview` và `traces` báo lỗi. | Bỏ các span này. |
-| Telecom: database không ghi span, nên không thấy được lời gọi tới database. | Thêm cột `call_target`, lấy tên database từ cột `dsName` của lời gọi JDBC. |
-
-#### Về thuật toán
-
-| Vấn đề | Khắc phục |
-|---|---|
-| Ngưỡng chọn trace bất thường của MicroRank (Eq. 1 trong bài báo) cộng ngưỡng của mọi span, nên rất cao. Trên Bank, nó gần như không đánh dấu trace nào; khoảng một nửa số câu không có trace bất thường nào. | Thay bằng: chậm hơn p99 của các trace cùng kiểu, hoặc có lời gọi bị mất. Các phần còn lại (PageRank, Ochiai) giữ đúng như bài báo, và có test tái tạo đúng ví dụ số trong bài báo. |
-| `onset` ban đầu được thử như một bộ dò lỗi: quét mọi chuỗi số của mọi máy. Kết quả bị lấn át bởi các chuỗi gần như hằng hoặc trôi dần. | Chỉ dùng `onset` để kiểm một giả thuyết đã có, trên một máy do agent chọn. |
-| BARO coi IQR = 0 là 1, nên một chuỗi gần như không đổi chỉ cần nhích nhẹ cũng được điểm rất cao. | Giữ nguyên thuật toán cho đúng với bài báo. Hồ sơ hệ thống ghi lại các chuỗi hay gây nhiễu này, và agent phải nhìn giá trị thật chứ không chỉ nhìn điểm. |
-
-#### Về cách agent làm việc
-
-| Vấn đề | Khắc phục |
-|---|---|
-| Thiết kế đầu tiên (31/10) để code làm phần lớn việc. Code chọn bằng chứng và gán lý do theo luật, ví dụ dựa vào tên KPI. LLM chỉ chọn một đáp án trong các ứng viên code đưa ra. Luật trong code là kiến thức đoán trước. Muốn tăng điểm thì phải chồng thêm luật, và luật mới chỉ khớp với những câu đã xem. Một phần luật được viết sau khi xem đáp án của các câu dev. | Ngày 6/11, bỏ luật gán ý nghĩa khỏi công cụ của agent: công cụ chỉ báo cái gì lệch, LLM tự diễn giải. Ngày 19/11, bỏ hẳn luồng do code dẫn dắt. Bảng luật tên KPI → lý do còn sót lại trong hai baseline thống kê, đến ngày 21/11 mới bỏ (mục 4.1). |
-| Agent hay chốt ngay thứ được công cụ xếp đầu, không cân nhắc khả năng khác. | Thêm vòng giả thuyết: `submit` từ chối nếu chưa có một giả thuyết khác bị bác. Trên 30 câu: 15/30 → 19/30. |
-| Agent không biết mức bình thường của hệ thống, nên coi nhiễu thường ngày là lỗi. | Thêm hồ sơ hệ thống, do một agent khác viết từ các khoảng thời gian không có sự cố. Trên 30 câu: 19/30 → 23/30 (5 câu thành đúng, 1 câu thành sai). |
-| Hồ sơ hệ thống dựa trên "cửa sổ khỏe", mà cửa sổ khỏe chỉ được chọn theo khoảng cách tới các câu hỏi, không được kiểm là có khỏe thật. Nó gọi những tình trạng có từ lâu là bình thường (ví dụ Full GC liên tục của Tomcat02), chứa phán đoán viết sẵn mà model làm theo không kiểm, và nằm cố định trong ngữ cảnh. | Ngày 26/11, bỏ hồ sơ hệ thống, cửa sổ khỏe, tool `read_profile`, chế độ viết và dịch hồ sơ, và setting `use_profile`. |
-| Hồ sơ Telecom ban đầu gọi một số đợt bất thường trong các cửa sổ "khỏe" là "dao động bình thường". Có một cửa sổ (31/5, 01:18) thời gian phản hồi lên khoảng 22 giây, nhiều khả năng là sự cố thật nhưng không được gán nhãn. | Sửa câu đó trong hồ sơ thành: không biết đó là sự cố không gán nhãn hay hành vi bình thường. |
-| Agent chỉ đi theo tín hiệu nổi bật nhất. Máy không có trace (apache, Mysql, Redis) không bao giờ hiện trong các bảng xếp hạng, nên cả 4 câu lỗi ở apache đều trượt ở mọi model, dù access log của apache lỗi tụt rõ đúng lúc lỗi. | Ngày 25/11, thêm `red` và phần độ phủ trace, phần tóm tắt RED trong `overview`, lưu lượng hai chiều trong `onset`. Mô tả mỗi công cụ ghi thêm điều nó không thấy được. Đưa lượng log vào BARO đã được thử nhưng không giúp gì, vì IQR làm metric gần như hằng số có điểm cao hơn hẳn. Chưa đo trên các câu held-out. |
-| Agent gọi công cụ tràn lan, không nói gọi để làm gì. | Ngày 25/11, mỗi lần gọi công cụ phải có `previous`, `hypothesis` và `expect`, thiếu thì công cụ không chạy. Cùng lúc, prompt có thêm một quy trình 6 bước và tool `conclude` bắt buộc ghi ứng viên đã loại và bất thường có từ trước. Ngày 26/11 bỏ cả quy trình lẫn `conclude`, vì chúng chứa những kết luận rút ra từ các câu đã xem đáp án ("thành phần đổi đầu tiên", "bất thường có từ trước"), và agent làm theo đúng luật đó: chọn bất thường sớm nhất hoặc có từ trước. Prompt trở về bản gốc. Chưa đo trên các câu held-out. |
-
-#### Về cách đánh giá
-
-| Vấn đề | Khắc phục |
-|---|---|
-| Kết quả ban đầu tính trên chính các câu đã xem đáp án để sửa công cụ, nên lạc quan. | Đánh giá trên 96 câu chưa từng dùng để sửa công cụ. |
-| Một lần chạy không đủ để tin. Mỗi agent giải cả một lô câu, và có xu hướng áp một cách hiểu cho cả lô; ví dụ, cả lô nghiêng về "network latency" thay vì "network packet loss". Nhờ vậy, sai lệch giữa các lần chạy lớn hơn ta tưởng. | Chạy lại cùng cấu hình nhiều lần trên cùng các câu, và báo kết quả của từng lần. |
-| Agent có thể đọc trộm dữ liệu đáp án hoặc mã nguồn. | Lời dặn cấm rõ, và sau mỗi lần chạy đều soát lại toàn bộ lệnh agent đã chạy. Chưa phát hiện vi phạm nào. |
-
-### 4.3 Những lỗi agent vẫn còn mắc
-
-Phân loại các câu agent làm sai trong 96 câu của Bank. Một câu có thể thuộc nhiều
-loại.
-
-| Loại lỗi | Số câu | Ví dụ | Vì sao khó |
-|---|---:|---|---|
-| Chọn sai thời điểm | 16 | bank-001: trả lời 14:40, đáp án 14:57 | Trong 30 phút thường có nhiều đợt bất thường, và agent chọn nhầm đợt. |
-| Nhầm trễ mạng với mất gói | 7 | bank-015: trả lời network latency, đáp án network packet loss | Công cụ chỉ cho thời lượng trung bình mỗi phút, mà hai lỗi này cho trung bình giống nhau. |
-| Sai ở các lỗi bộ nhớ và JVM | 6 | bank-134: trả lời JVM OOM Heap, đáp án high memory usage | Bộ nhớ máy, heap JVM và CPU của JVM có triệu chứng chồng lên nhau. Phiên ở mục 2.1 cũng sai ở đúng chỗ này. |
-| Lỗi ở apache02, máy không có trace | 5 | bank-026: trả lời Mysql01, đáp án apache02 | Lỗi ở apache chỉ thấy được qua metric và log của chính nó. |
-| Nộp sai số nguyên nhân | 2 | bank-051, bank-052: câu có hai sự cố | Nộp sai số lượng thì cả câu bị 0 điểm. |
-
-Ở Telecom, 3 trong 5 câu sai là lỗi mạng trên một máy `os` không có trace
-(telecom-027, 028, 031). Agent chỉ thấy triệu chứng ở các docker, nhưng dữ liệu
-không cho biết docker nào chạy trên máy os nào.
-
-### 4.4 Các việc còn mở
-
-- **Tách trễ mạng với mất gói.** Có thể thêm vào `calls` phân phối thời lượng
-  (không chỉ trung bình) và tỉ lệ lời gọi thất bại.
-- **Công cụ cho máy không có trace**, ví dụ đọc access log của apache.
-- **Mô tả sai trong đầu ra của `baro`.** Dòng mô tả mà công cụ in ra ghi rằng BOCPD
-  chạy trên mọi chuỗi metric. Thực tế, BOCPD chỉ chạy trên thời gian phản hồi và tỉ
-  lệ lỗi của các service.
-- **Phạm vi còn hẹp.** Telecom mới thử 15 câu; hệ Market chưa dùng. Mỗi cấu hình
-  mới chạy 1–3 lần.
