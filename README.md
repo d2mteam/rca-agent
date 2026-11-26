@@ -10,7 +10,7 @@ bộ dữ liệu [OpenRCA](https://github.com/microsoft/OpenRCA).
 - [ENVIRONMENTS.md](ENVIRONMENTS.md): chạy Online Boutique và Sock Shop, bơm lỗi, tạo case;
 - [OTEL.md](OTEL.md): chạy OpenTelemetry Demo.
 
-Sau phần chạy nhanh và kiến trúc hiện tại, các mục 1–4 đi sâu vào bài toán, bộ dữ liệu OpenRCA,
+Sau phần chạy nhanh và phần agent hoạt động thế nào, các mục 1–4 đi sâu vào bài toán, bộ dữ liệu OpenRCA,
 từng công cụ, các thuật toán và lịch sử các kết quả.
 
 **Chạy nhanh** trên một hệ tự chạy:
@@ -29,113 +29,137 @@ Muốn thử nhanh trong khoảng 2 giờ thì thêm
 `INJECT_ARGS="--warmup 20 --window 20 --spacing 25 --minutes 5"` trước lệnh `session`.
 Đánh đổi là mức nền kém sạch hơn (xem ENVIRONMENTS.md).
 
-## Kiến trúc hiện tại
+## Agent hoạt động như thế nào
 
-Agent chỉ được dùng công cụ và dữ liệu, rồi tự suy luận bằng kiến thức của nó. Code
-không viết sẵn luật suy luận nào. Dữ liệu đến từ hai nguồn:
-- **các hệ chạy thật trên máy**, gồm Online Boutique, Sock Shop và OpenTelemetry Demo,
-  với lỗi do ta tự bơm vào. Đây là hướng chính;
-- **bộ benchmark OpenRCA** (Bank, Telecom, Market), giữ lại để làm thước đo.
+Agent là một LLM (Claude Code, Codex hoặc Claude API) chạy trong một tiến trình riêng. Nó **chỉ có các tool của
+project**: không có shell, không đọc được file. Mọi thứ nó biết về hệ thống đều đến từ kết quả của tool. Phần dưới đây
+mô tả đúng theo code: [rca/ui/agents.py](rca/ui/agents.py), [rca/ui/toolspec.py](rca/ui/toolspec.py),
+[rca/ui/mcp_tools.py](rca/ui/mcp_tools.py), [rca/ui/codex_backend.py](rca/ui/codex_backend.py).
+
+### Một phiên, từ đầu đến cuối
 
 ```mermaid
-flowchart TB
-    subgraph SRC["Nguồn dữ liệu"]
-        E["envs/: Online Boutique, Sock Shop<br/>docker compose + collector OTel<br/>lỗi bơm qua docker"]
-        O["otel/: OpenTelemetry Demo<br/>lỗi bơm qua cờ flagd"]
-        R["Bộ dữ liệu OpenRCA<br/>CSV theo ngày"]
+sequenceDiagram
+    participant S as Server UI<br/>(server.py App.start)
+    participant R as Run<br/>(agents.py)
+    participant L as LLM CLI<br/>(claude -p / codex exec)
+    participant M as MCP server<br/>(mcp_tools.py)
+    participant T as toolspec.call
+    participant C as python -m rca tool
+    S->>R: case_task() + instructions(câu hỏi), hàng đợi mỗi lần một phiên
+    R->>L: mở tiến trình: chỉ có server MCP "rca", tắt mọi tool có sẵn
+    R->>L: tin nhắn 1: PROMPT (câu hỏi + 6 bước SRE)
+    loop mỗi lần model quyết định gọi tool
+        L->>M: tools/call(tên, start, end, previous, hypothesis, expect, ...)
+        M->>T: call(task, tên, args)
+        alt thiếu previous / hypothesis / expect
+            T-->>L: lỗi "not run: say ... first"
+        else đủ
+            T->>C: subprocess, timeout 600 s
+            C-->>T: bảng kết quả (stdout)
+            T-->>L: filter/head/tail, cắt ở 40.000 ký tự
+        end
     end
-    E -- "telemetry/*.jsonl" --> I1["rca/ingest/otlp.py<br/>một Spec cho mỗi hệ"]
-    O -- "telemetry/*.jsonl" --> I1
-    R --> I2["rca/ingest/openrca.py"]
-    I1 --> S[("Kho dữ liệu data/parquet/<br/>trace · log · metric_container · metric_app")]
-    I2 --> S
-    S --> T["rca/core: các công cụ<br/>overview · red · calls · series · logs<br/>baro · exclusive · traces · onset"]
-    T <-->|"MCP; mỗi lần gọi kèm<br/>previous · hypothesis · expect"| A(["Agent điều tra<br/>Claude Code · Codex · Claude API"])
-    A -- "kết luận + chuỗi suy luận" --> V(["Agent phản biện, tùy chọn<br/>phiên riêng, cùng bộ công cụ"])
-    V -- "UPHELD / REFUTED, một lần" --> A
-    A -- "câu trả lời" --> C["rca/openrca: khai lại theo định dạng chấm<br/>và chấm điểm"]
-    E -. "labels.jsonl: lỗi đã bơm" .-> C
-    O -. "labels.jsonl: lỗi đã bơm" .-> C
+    L-->>R: hết lượt (sự kiện done): văn bản kết luận
+    R->>R: _after_turn("investigate")
+    opt Settings bật "Agent phản biện"
+        R->>R: _review(): Run mới, phiên mới, prompt REVIEW
+        Note over R: agent phản biện đi đúng vòng tool như trên,<br/>rồi trả lời UPHELD hoặc REFUTED
+        R->>L: tin nhắn REVISE (lời phản biện)
+        L-->>R: kết luận sau khi xem xét
+    end
+    R->>L: tin nhắn answer_format.request: khai lại bằng JSON
+    L-->>R: JSON
+    R->>R: parse, sai định dạng thì gửi correction một lần
+    R->>S: record(đáp án) rồi finish(trạng thái)
 ```
 
-Test kiểm tra hai ranh giới:
-- `rca/core` không import `rca.ingest` hay `rca.openrca`;
-- các công cụ chỉ đưa ra dữ liệu và thống kê, không kèm phán đoán nào kiểu "chuỗi
-  này là nhiễu".
+### Các giai đoạn trong `Run._after_turn`
 
-### Luồng của một case
+Mỗi khi model trả lời xong mà không gọi tool nữa (một **lượt**), `_after_turn(stage, text)` quyết định giai đoạn
+tiếp theo và tin nhắn gửi vào:
 
 ```mermaid
-flowchart LR
-    Q["Câu hỏi: chỉ có khoảng thời gian<br/>xảy ra sự cố"] --> I["Điều tra theo 6 bước SRE<br/>Triage, RED, USE,<br/>Diagnose, Test, Conclude"]
-    I --> K{"Bật phản biện?"}
-    K -- "có" --> V["Agent phản biện kiểm lại<br/>trong một phiên riêng"]
-    V --> F["Agent điều tra xem xét<br/>và chốt lại"]
-    K -- "không" --> X["Khai lại theo định dạng chấm"]
-    F --> X
-    X --> G["Chấm điểm"]
+stateDiagram-v2
+    [*] --> investigate: PROMPT
+    investigate --> revise: phản biện bật, có lời phản biện (gửi REVISE)
+    investigate --> format: phản biện tắt (gửi answer_format.request)
+    revise --> format: gửi answer_format.request
+    format --> fix: JSON sai định dạng (gửi answer_format.correction)
+    format --> [*]: đúng định dạng, record()
+    fix --> [*]: record() dù còn lỗi
 ```
 
-Quy trình 6 bước theo sách Google SRE ("Effective Troubleshooting") cùng hai phương
-pháp RED và USE. Đó là phương pháp, không ép thứ tự gọi công cụ. Mỗi lần gọi công cụ
-phải ghi `previous` (lần trước cho thấy gì), `hypothesis` (đang kiểm điều gì) và
-`expect` (kết quả nào ủng hộ, kết quả nào bác bỏ); thiếu thì công cụ không chạy.
-Agent phản biện được bật trong Settings → "Agent phản biện". Nó chạy bằng Codex hoặc
-Claude, đọc những gì agent điều tra đã viết, lý do của từng lần gọi công cụ và kết
-luận, tự kiểm lại bằng cùng bộ công cụ, rồi trả lời một lần.
+Cả ba backend dùng chung `_after_turn`. Chúng khác nhau ở cách giữ phiên:
 
-### Kho dữ liệu
-
-| View | Cột chính | Nguồn ở hệ tự chạy |
+| Backend | Cách chạy | Một lượt kết thúc khi |
 |---|---|---|
-| `trace` | `ts`, `cmdb_id`, `trace_id`, `span_id`, `parent_id`, `duration` (ms), `is_call`, `call_target`, `error` (nếu có) | span OTLP hoặc Zipkin |
-| `log` | `ts`, `cmdb_id`, `log_name`, `value` | file log docker của từng container, hoặc log OTLP |
-| `metric_container` | `ts`, `cmdb_id`, `kpi_name`, `value` | `docker_stats` (CPU, RAM, mạng, đĩa) và metric OTLP |
-| `metric_app` | `ts`, `tc`, `sr` (% thành công), `mrt` (thời gian TB), `cnt` | span server của dịch vụ đầu vào, hoặc log request của nó |
+| `claude_code` | **một** tiến trình `claude -p --input-format stream-json --output-format stream-json` cho cả phiên. Tin nhắn ghi vào stdin; đóng stdin là kết thúc. Cờ chạy: `--tools ""` (không có tool có sẵn nào), `--strict-mcp-config --mcp-config {rca}`, `--allowedTools mcp__rca`, `--setting-sources ""`, `--no-session-persistence` | CLI in ra sự kiện `result` (`done`) |
+| `codex` | mỗi lượt một tiến trình `codex exec --json --ignore-user-config --sandbox read-only`, tắt `shell_tool`, `unified_exec`, `apps`, `plugins` và `multi_agent`. Lượt sau dùng `resume <thread>`. Chạy trong một thư mục tạm, để không nạp hướng dẫn nào của repo | tiến trình thoát với `turn.completed` |
+| `api` | vòng lặp Anthropic SDK trong `_api_turn`: gọi model, chạy mọi `tool_use` qua `toolspec.call`, trả `tool_result`. Tối đa `max_iterations` (80) lần gọi model cho phần điều tra và phần xem xét lại, 4 lần cho phần khai lại | model trả lời mà không có `tool_use` |
 
-Telemetry lấy từ docker chỉ ghi tên hoặc id của container. File `containers.tsv` cho biết
-container nào thuộc dịch vụ compose nào. Collector và load generator chạy cạnh hệ,
-không thuộc hệ, nên bị bỏ khỏi dữ liệu.
+Server cho phép mỗi lần chỉ một phiên chạy, vì mỗi tool có thể dùng hết các core của máy.
 
-### Công cụ
+### Model nhận được gì
 
-Mọi công cụ nhận khoảng thời gian do agent chọn. Mức "bình thường" là giờ ngay trước
-khoảng đó. Mô tả của mỗi công cụ chỉ nói nó đọc dữ liệu nào, không khuyên cách đọc
-kết quả.
+1. **Prompt** (`PROMPT`): câu hỏi của case (chỉ nói khoảng thời gian có sự cố), một câu giới thiệu các tool, và quy
+   trình 6 bước theo sách Google SRE ("Effective Troubleshooting") cùng RED và USE:
+   1. Triage;
+   2. Examine top-down (RED);
+   3. Examine bottom-up (USE, với mọi tài nguyên của mọi thành phần);
+   4. Diagnose;
+   5. Test;
+   6. Conclude.
 
-| Công cụ | Cho biết gì |
+   Prompt ghi rõ đây là phương pháp, không phải thứ tự gọi bắt buộc. Nếu chọn tiếng Việt thì thêm một câu yêu cầu viết
+   câu trả lời bằng tiếng Việt. Ngoài ra không có gì khác: không có đáp án, không có danh sách thành phần, không nói sẽ
+   chấm thế nào.
+2. **Danh sách tool** (`toolspec.definitions`). Mỗi tool có mô tả và schema JSON:
+   - bắt buộc: `start`, `end` (agent tự chọn khoảng thời gian, bất kỳ lúc nào trong dữ liệu của hệ), và ba trường lý do
+     `previous`, `hypothesis`, `expect`;
+   - tham số riêng của từng tool, ví dụ `component`, `pattern`, `grep`, `value`;
+   - tùy chọn `filter`, `head`, `tail` để cắt bớt kết quả, giống `grep`, `head`, `tail` trong shell;
+   - `batch`: chạy tối đa 20 tool liền nhau trong một lần gọi. Ba trường lý do chỉ ghi một lần cho cả batch.
+
+   Mã case không nằm trong schema. Server tự điền nó, và chỉ dùng nó để biết đang ở hệ nào.
+3. **Kết quả tool**: đúng bảng mà lệnh `python -m rca tool --start S --end E <tool> <case> ...` in ra. Nếu tool lỗi,
+   kết quả có `is_error`, và model đọc được thông báo lỗi.
+
+### Các tool
+
+Mức "bình thường" của mọi tool là giờ ngay trước khoảng mà agent chọn. Mô tả của mỗi tool chỉ nói nó đọc dữ liệu nào
+và tính gì, không khuyên cách đọc kết quả.
+
+| Tool | Cho biết gì |
 |---|---|
 | `overview` | KPI ở điểm vào theo từng phút; thành phần nào có metric, log, trace; thành phần nào trace không phủ tới; tóm tắt chỗ lệch RED |
-| `red` | lưu lượng, lỗi và độ trễ của mọi thành phần theo từng phút, lấy từ số dòng log, dòng HTTP 5xx, số span, span lỗi và thời lượng span; đánh dấu các phút tăng hoặc tụt |
+| `red` | lưu lượng, lỗi và độ trễ của mọi thành phần theo từng phút (số dòng log, dòng HTTP 5xx, số span, span lỗi, thời lượng span); đánh dấu các phút tăng hoặc tụt |
 | `calls` | các cặp bên gọi và bên được gọi trong trace: số lời gọi và thời lượng |
-| `series` | giá trị từng phút của các metric của một thành phần |
-| `logs` | số dòng log mỗi phút và vài dòng mẫu; với `value`, lấy một con số trong dòng log (agent chỉ ra bằng regex) rồi tính trung vị và p95 theo phút |
+| `series` | giá trị từng phút của các metric của một thành phần (pattern rỗng: liệt kê tên mọi metric) |
+| `logs` | số dòng log mỗi phút và vài dòng mẫu; với `value`, lấy một con số trong dòng log rồi tính trung vị và p95 theo phút |
 | `baro` | BARO: tìm điểm thay đổi trên KPI, rồi xếp hạng mọi metric theo mức lệch |
 | `exclusive` | thời gian xử lý riêng của từng thành phần, lấy từ trace |
 | `traces` | MicroRank: thành phần hay có mặt trong các trace chậm hoặc lỗi |
 | `onset` | một thành phần bắt đầu lệch lúc nào, và các thành phần gọi nó lệch lúc nào |
 
-Chạy một công cụ trực tiếp: `uv run python -m rca --system Boutique inspect --start "YYYY-MM-DD HH:MM" --end "..." red`.
+Chạy một tool bằng tay, không cần case: `uv run python -m rca --system Boutique inspect --start "YYYY-MM-DD HH:MM"
+--end "..." red`.
 
-### Những thứ đã bỏ
+### Agent phản biện
 
-| Đã bỏ | Lý do |
-|---|---|
-| Hồ sơ hệ thống và "cửa sổ khỏe" | "khỏe" chỉ có nghĩa là không có nhãn ở gần; hồ sơ chứa phán đoán viết sẵn mà model làm theo không kiểm, và nằm cố định trong ngữ cảnh |
-| Các luật suy luận trong prompt và tool `conclude` | rút ra từ các case đã xem đáp án; agent làm theo và chọn bất thường sớm nhất |
-| Vòng giả thuyết có chốt và luồng do code dẫn dắt | code quyết thay model; agent tự do kèm quy trình làm tốt hơn |
+`_review()` chạy khi Settings đặt `review_backend` là `codex`, `claude_code` hoặc `api`:
+- **Nó tạo một `Run` mới** với backend đó và cùng task, tức là cùng bộ tool, cùng hệ, nhưng một phiên hoàn toàn mới.
+- **Prompt `REVIEW`** gồm:
+  - câu hỏi;
+  - `trace()` của agent điều tra: những gì nó đã viết, phần thinking nhìn thấy được, và từng lần gọi tool kèm tham số
+    và ba trường lý do. Không kèm kết quả của tool;
+  - kết luận của agent điều tra.
 
-### File nằm ở đâu
-
-| Thư mục | Nội dung |
-|---|---|
-| `envs/` | Online Boutique, Sock Shop, collector dùng chung, bộ bơm lỗi docker, `env.sh` |
-| `otel/` | OpenTelemetry Demo: script, bộ bơm lỗi bằng cờ, phần thêm cho collector |
-| `rca/ingest/` | chuyển dữ liệu nguồn thành kho: `otlp.py` (hệ tự chạy), `openrca.py`, `csv_days.py` |
-| `rca/core/` | kho dữ liệu và các công cụ: `tools.py`, `red.py`, `onset.py`, `baro.py`, `microrank.py`, `exclusive_time.py` |
-| `rca/ui/` | server web, agent và các backend, phản biện, MCP, session |
-| `rca/openrca/` | case, định dạng câu trả lời, chấm điểm, baseline thống kê |
-| `ui/` | mã nguồn giao diện React (bản build ở `rca/ui/static/`) |
+  Agent phản biện được yêu cầu kiểm từng bước trên dữ liệu và mở đầu câu trả lời bằng UPHELD hoặc REFUTED.
+- **Nó chạy ngay trong luồng của agent điều tra.** Agent điều tra đứng chờ.
+- **Câu trả lời cuối của nó được gửi lại agent điều tra trong tin nhắn `REVISE`, đúng một lần.**
+- **Trên UI**, sự kiện của agent phản biện được đánh dấu `review`, nên trang phiên hiện các bước của nó với ký hiệu
+  "R". Những sự kiện này không được đưa vào `trace()` của agent điều tra.
 
 ## 1. Giới thiệu
 
