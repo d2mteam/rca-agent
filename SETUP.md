@@ -9,15 +9,16 @@ công cụ nằm trong [README.md](README.md).
 - **Bài toán.** Khi một hệ thống phần mềm nhiều máy gặp sự cố, cần tìm ra sự cố bắt
   đầu **lúc nào**, ở **máy nào**, và **vì sao**. Bài toán này gọi là root cause
   analysis (RCA).
-- **Dữ liệu.** Dùng bộ benchmark [OpenRCA](https://github.com/microsoft/OpenRCA)
-  của Microsoft (ICLR 2025). Mỗi câu hỏi đưa ra một khoảng 30 phút có sự cố, kèm
-  metric, log và trace của hệ thống. Project dùng hệ **Bank** (136 câu hỏi) và đã
-  thử trên hệ **Telecom** (51 câu hỏi).
-- **Cách làm.** Không bắt LLM đọc dữ liệu thô.
-  - Project có sẵn các công cụ dòng lệnh. Mỗi công cụ so dữ liệu với lúc bình
-    thường, rồi in ra một bảng ngắn.
-  - Một agent LLM (Claude Sonnet chạy trong Claude Code) tự gọi các công cụ, nêu
-    giả thuyết, kiểm từng giả thuyết, rồi nộp đáp án.
+- **Dữ liệu.** Có hai nguồn:
+  - các hệ chạy thật trên máy, gồm Online Boutique, Sock Shop và OpenTelemetry Demo. Ta tự bơm lỗi vào, nên biết
+    chắc nguyên nhân (xem [ENVIRONMENTS.md](ENVIRONMENTS.md));
+  - bộ benchmark [OpenRCA](https://github.com/microsoft/OpenRCA) của Microsoft (ICLR 2025). Mỗi câu hỏi đưa ra
+    một khoảng 30 phút có sự cố, kèm metric, log và trace. Project dùng hệ **Bank** (136 câu hỏi) và đã thử trên
+    hệ **Telecom** (51 câu hỏi).
+- **Cách làm.** Không bắt LLM đọc dữ liệu thô (xem [ARCHITECTURE.md](ARCHITECTURE.md)).
+  - Project có sẵn các công cụ. Mỗi công cụ so dữ liệu với lúc bình thường, rồi in ra một bảng ngắn.
+  - Một agent LLM (Claude Code, Codex hoặc Claude API) tự gọi các công cụ theo quy trình troubleshoot của SRE, rồi
+    trả lời. Có thể bật thêm một agent thứ hai phản biện kết luận một lần.
 - **Chấm điểm.** Theo luật của OpenRCA. Thời điểm được lệch tối đa 60 giây; tên máy
   và lý do phải đúng từng chữ. Một câu chỉ tính là giải đúng khi mọi trường được
   hỏi đều đúng.

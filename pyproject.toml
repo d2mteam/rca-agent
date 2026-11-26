@@ -1,7 +1,7 @@
 [project]
 name = "openrca-agent"
 version = "0.1.0"
-description = "Root-cause analysis agent evaluated on the OpenRCA Bank dataset"
+description = "Root-cause analysis agent for microservice incidents: tools over a telemetry store, self-run test systems with injected faults, OpenRCA scoring"
 requires-python = ">=3.13"
 dependencies = [
     "duckdb>=1.2",

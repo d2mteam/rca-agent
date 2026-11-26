@@ -1,8 +1,34 @@
 # rca-agent
 
 Dùng LLM để tìm nguyên nhân gốc (root cause) của sự cố trong một hệ thống phần
-mềm gồm nhiều máy và dịch vụ, đánh giá trên bộ dữ liệu
-[OpenRCA](https://github.com/microsoft/OpenRCA).
+mềm gồm nhiều máy và dịch vụ. Agent điều tra trên các hệ thống chạy thật trên máy
+(Online Boutique, Sock Shop, OpenTelemetry Demo, với lỗi do ta tự bơm vào) và trên
+bộ dữ liệu [OpenRCA](https://github.com/microsoft/OpenRCA).
+
+**Tài liệu:**
+- [ARCHITECTURE.md](ARCHITECTURE.md): kiến trúc hiện tại, các tool và luồng agent;
+- [SETUP.md](SETUP.md): cài đặt, dữ liệu OpenRCA, chạy agent;
+- [ENVIRONMENTS.md](ENVIRONMENTS.md): chạy Online Boutique và Sock Shop, bơm lỗi, tạo case;
+- [OTEL.md](OTEL.md): chạy OpenTelemetry Demo.
+
+Phần còn lại của file này đi sâu vào bài toán, bộ dữ liệu OpenRCA, từng tool, các
+thuật toán, và lịch sử các kết quả.
+
+**Chạy nhanh** trên một hệ tự chạy:
+
+```bash
+uv sync --group ui --group baro --group dev     # cài thư viện; cần sẵn docker, uv và claude CLI (đã đăng nhập)
+uv run pytest                                   # kiểm tra
+envs/env.sh boutique setup                      # kéo ảnh của Online Boutique (khoảng 3 GB)
+envs/env.sh boutique session 0 4                # chạy ngầm: bật hệ, bơm 4 lỗi, rồi tắt (khoảng 6,5 giờ)
+envs/env.sh boutique status                     # theo dõi
+envs/env.sh boutique cases                      # telemetry + nhãn -> case và kho dữ liệu
+uv run python -m rca ui serve                   # http://127.0.0.1:8765: chọn hệ Boutique, chọn case, chạy agent
+```
+
+Muốn thử nhanh trong khoảng 2 giờ thì thêm
+`INJECT_ARGS="--warmup 20 --window 20 --spacing 25 --minutes 5"` trước lệnh `session`.
+Đánh đổi là mức nền kém sạch hơn (xem ENVIRONMENTS.md).
 
 ## 1. Giới thiệu
 
