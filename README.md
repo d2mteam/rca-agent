@@ -8,7 +8,8 @@ bộ dữ liệu [OpenRCA](https://github.com/microsoft/OpenRCA).
 **Tài liệu:**
 - [SETUP.md](SETUP.md): cài đặt, dữ liệu OpenRCA, chạy agent;
 - [ENVIRONMENTS.md](ENVIRONMENTS.md): chạy Online Boutique và Sock Shop, bơm lỗi, tạo case;
-- [OTEL.md](OTEL.md): chạy OpenTelemetry Demo.
+- [OTEL.md](OTEL.md): chạy OpenTelemetry Demo;
+- [HISTORY.md](HISTORY.md): quá trình cải tiến kiến trúc và công cụ, vì sao thêm hay bỏ từng công cụ.
 
 Các mục 1–3 mô tả bài toán và bộ dữ liệu OpenRCA, từng công cụ, và các thuật toán bên dưới.
 
