@@ -1,5 +1,11 @@
+from pathlib import Path
+
+import pytest
+
 from rca.ui import events as ev
 from rca.ui import settings as cfg
+
+needs_bank = pytest.mark.skipif(not Path("data/openrca/Bank/query.csv").exists(), reason="needs the Bank data")
 
 
 def _call(i, command):
@@ -134,6 +140,7 @@ def test_the_restated_answer_is_checked_for_form_only():
     assert answer_format.parse("I could not decide.", "Bank") == ([], ["no JSON object in the reply"])
 
 
+@needs_bank
 def test_runs_wait_their_turn(tmp_path, monkeypatch):
     import threading
     from pathlib import Path
@@ -250,6 +257,7 @@ def test_investigation_tools_can_return_part_of_their_output():
     assert toolspec.trim(text, {"filter": "redis"}).startswith("(no line left")
 
 
+@needs_bank
 def test_batch_runs_several_tools_in_one_call():
     from rca.ui import events, toolspec
 
