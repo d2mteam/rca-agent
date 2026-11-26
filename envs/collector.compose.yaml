@@ -1,0 +1,15 @@
+# The collector, added to a system's compose project: it joins the project's network as `otel-collector`.
+# It reads the docker socket and the containers' log files, so it runs as root with SELinux labels off for it.
+services:
+  otel-collector:
+    image: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.159.0
+    command: ["--config=/etc/otelcol/config.yml"]
+    user: "0:0"
+    security_opt: ["label:disable"]
+    volumes:
+      - ${RCA_ENVS}/collector.yml:/etc/otelcol/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${DOCKER_ROOT}/containers:/var/lib/docker/containers:ro
+      - ${RCA_TELEMETRY_DIR}:/data
+    mem_limit: 512m
+    restart: unless-stopped

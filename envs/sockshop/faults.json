@@ -1,0 +1,10 @@
+[
+  {"component": "catalogue", "fault": "delay"},
+  {"component": "carts", "fault": "cpu"},
+  {"component": "orders-db", "fault": "pause"},
+  {"component": "payment", "fault": "stop"},
+  {"component": "user", "fault": "loss"},
+  {"component": "catalogue-db", "fault": "delay"},
+  {"component": "shipping", "fault": "stop"},
+  {"component": "carts-db", "fault": "cpu"}
+]

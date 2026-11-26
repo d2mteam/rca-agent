@@ -1,0 +1,10 @@
+[
+  {"component": "productcatalogservice", "fault": "delay"},
+  {"component": "cartservice", "fault": "stop"},
+  {"component": "currencyservice", "fault": "cpu"},
+  {"component": "redis-cart", "fault": "pause"},
+  {"component": "paymentservice", "fault": "loss"},
+  {"component": "adservice", "fault": "cpu"},
+  {"component": "shippingservice", "fault": "delay"},
+  {"component": "recommendationservice", "fault": "stop"}
+]

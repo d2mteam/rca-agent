@@ -2,16 +2,19 @@
 
   csv_days  the shared step: CSV files laid out by day become a store's Parquet files and store.json
   openrca   OpenRCA's Bank, Telecom and Market telemetry
-  oteldemo  a self-run OpenTelemetry Demo: the collector's OTLP files become CSV days, then a store
+  otlp      a self-run system whose OpenTelemetry collector writes OTLP files: they become CSV days, then a store;
+            one Spec per system (oteldemo, selfrun)
 
 A new source (ITBench snapshots, a live system) gets its own adapter; nothing in rca.core changes.
 """
 
-from rca.ingest import openrca, oteldemo
+from rca.ingest import openrca, otlp, oteldemo, selfrun
 
-LAYOUTS = {**openrca.LAYOUTS, "OtelDemo": oteldemo.LAYOUT}
+# Self-run systems: their spec for rca.ingest.otlp.
+SPECS = {"OtelDemo": oteldemo.SPEC, **selfrun.SPECS}
+LAYOUTS = {**openrca.LAYOUTS, **{name: otlp.LAYOUT for name in SPECS}}
 # Where each system's source data and store live, under data/openrca/ and data/parquet/.
-DIRECTORIES = {**openrca.DIRECTORIES, "OtelDemo": "OtelDemo"}
+DIRECTORIES = {**openrca.DIRECTORIES, **{name: name for name in SPECS}}
 
 
 def layout(system: str):

@@ -126,6 +126,14 @@ một lệnh:
 otel/otel.sh cases
 ```
 
+Online Boutique và Sock Shop chạy trên máy theo cùng một kiểu: dựng hệ, bơm lỗi qua docker, rồi tạo case. Toàn bộ
+quy trình nằm trong [ENVIRONMENTS.md](ENVIRONMENTS.md). Ví dụ với Online Boutique:
+
+```bash
+envs/env.sh boutique setup && envs/env.sh boutique session 0 4    # chạy xong thì
+envs/env.sh boutique cases
+```
+
 ### 4.4 Kiểm tra
 
 ```bash

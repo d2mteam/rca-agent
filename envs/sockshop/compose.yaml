@@ -1,0 +1,133 @@
+# Weaveworks' Sock Shop, from microservices-demo's deploy/docker-compose/docker-compose.yml (same images and
+# settings), with Zipkin tracing on and sent to the collector: the Java services (carts, orders, shipping,
+# queue-master) through Spring Sleuth, the Go services (catalogue, payment, user) through their ZIPKIN address.
+# front-end (Node.js), edge-router and the databases leave no spans. user-sim drives traffic without end.
+# The Java images send to the host `zipkin` whatever their settings say, so the collector answers to that name too.
+x-java: &java "-Xms64m -Xmx128m -XX:+UseG1GC -Djava.security.egd=file:/dev/urandom -Dzipkin_enabled=true -Dzipkin_host=otel-collector"
+
+services:
+  front-end:
+    image: weaveworksdemos/front-end:0.3.12
+    hostname: front-end
+    restart: unless-stopped
+    cap_drop: [all]
+    read_only: true
+  edge-router:
+    image: weaveworksdemos/edge-router:0.1.1
+    ports: ["${SOCKSHOP_PORT:-8091}:80"]
+    cap_drop: [all]
+    cap_add: [NET_BIND_SERVICE, CHOWN, SETGID, SETUID, DAC_OVERRIDE]
+    read_only: true
+    tmpfs: ["/var/run:rw,noexec,nosuid"]
+    hostname: edge-router
+    restart: unless-stopped
+  catalogue:
+    image: weaveworksdemos/catalogue:0.3.5
+    hostname: catalogue
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    environment: {ZIPKIN: "http://otel-collector:9411/api/v1/spans"}
+  catalogue-db:
+    image: weaveworksdemos/catalogue-db:0.3.0
+    hostname: catalogue-db
+    restart: unless-stopped
+    environment: {MYSQL_ROOT_PASSWORD: "", MYSQL_ALLOW_EMPTY_PASSWORD: "true", MYSQL_DATABASE: socksdb}
+  carts:
+    image: weaveworksdemos/carts:0.4.8
+    hostname: carts
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid"]
+    environment: {JAVA_OPTS: *java}
+  carts-db:
+    image: mongo:3.4
+    hostname: carts-db
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [CHOWN, SETGID, SETUID]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid"]
+  orders:
+    image: weaveworksdemos/orders:0.4.7
+    hostname: orders
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid"]
+    environment: {JAVA_OPTS: *java}
+  orders-db:
+    image: mongo:3.4
+    hostname: orders-db
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [CHOWN, SETGID, SETUID]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid"]
+  shipping:
+    image: weaveworksdemos/shipping:0.4.8
+    hostname: shipping
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid"]
+    environment: {JAVA_OPTS: *java}
+  queue-master:
+    image: weaveworksdemos/queue-master:0.3.1
+    hostname: queue-master
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    security_opt: ["label:disable"]  # it reads the docker socket; SELinux would block it
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid"]
+    environment: {JAVA_OPTS: *java}
+  rabbitmq:
+    image: rabbitmq:3.6.8
+    hostname: rabbitmq
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [CHOWN, SETGID, SETUID, DAC_OVERRIDE]
+    read_only: true
+  payment:
+    image: weaveworksdemos/payment:0.4.3
+    hostname: payment
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    environment: {ZIPKIN: "http://otel-collector:9411/api/v1/spans"}
+  user:
+    image: weaveworksdemos/user:0.4.4
+    hostname: user
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    environment: {MONGO_HOST: "user-db:27017", ZIPKIN: "http://otel-collector:9411/api/v1/spans"}
+  user-db:
+    image: weaveworksdemos/user-db:0.4.0
+    hostname: user-db
+    restart: unless-stopped
+    cap_drop: [all]
+    cap_add: [CHOWN, SETGID, SETUID]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid"]
+  user-sim:
+    image: weaveworksdemos/load-test:0.1.1
+    cap_drop: [all]
+    read_only: true
+    hostname: user-simulator
+    # Many requests per run, and a new run when one ends, so the load never stops.
+    command: "-d 30 -r 100000 -c ${SOCKSHOP_USERS:-5} -h edge-router"
+    restart: unless-stopped
+  otel-collector:
+    networks:
+      default:
+        aliases: [zipkin]

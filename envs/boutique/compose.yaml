@@ -1,0 +1,94 @@
+# Google's Online Boutique (microservices-demo v0.10.3), as docker compose, from its release Kubernetes manifests:
+# same images, ports, addresses and memory limits. Tracing is on (OTLP to the collector) for the Go and Python
+# services. cartservice (C#), adservice (Java) and redis-cart leave no spans; nor do currencyservice and
+# paymentservice (Node.js), whose v0.10.3 images crash at start with tracing on (provider.addSpanProcessor is not a
+# function: their OpenTelemetry SDK dropped it). loadgenerator drives traffic.
+x-traced: &traced
+  ENABLE_TRACING: "1"
+  COLLECTOR_SERVICE_ADDR: otel-collector:4317
+  DISABLE_PROFILER: "1"
+  ENABLE_PROFILER: "0"
+
+services:
+  frontend:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.3
+    environment:
+      <<: *traced
+      OTEL_SERVICE_NAME: frontend
+      PORT: "8080"
+      PRODUCT_CATALOG_SERVICE_ADDR: productcatalogservice:3550
+      CURRENCY_SERVICE_ADDR: currencyservice:7000
+      CART_SERVICE_ADDR: cartservice:7070
+      RECOMMENDATION_SERVICE_ADDR: recommendationservice:8080
+      SHIPPING_SERVICE_ADDR: shippingservice:50051
+      CHECKOUT_SERVICE_ADDR: checkoutservice:5050
+      AD_SERVICE_ADDR: adservice:9555
+      SHOPPING_ASSISTANT_SERVICE_ADDR: shoppingassistantservice:80
+    ports: ["${BOUTIQUE_PORT:-8090}:8080"]
+    mem_limit: 128m
+    restart: unless-stopped
+  checkoutservice:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/checkoutservice:v0.10.3
+    environment:
+      <<: *traced
+      OTEL_SERVICE_NAME: checkoutservice
+      PORT: "5050"
+      PRODUCT_CATALOG_SERVICE_ADDR: productcatalogservice:3550
+      SHIPPING_SERVICE_ADDR: shippingservice:50051
+      PAYMENT_SERVICE_ADDR: paymentservice:50051
+      EMAIL_SERVICE_ADDR: emailservice:8080
+      CURRENCY_SERVICE_ADDR: currencyservice:7000
+      CART_SERVICE_ADDR: cartservice:7070
+    mem_limit: 128m
+    restart: unless-stopped
+  productcatalogservice:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/productcatalogservice:v0.10.3
+    environment: {<<: *traced, OTEL_SERVICE_NAME: productcatalogservice, PORT: "3550"}
+    mem_limit: 128m
+    restart: unless-stopped
+  currencyservice:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/currencyservice:v0.10.3
+    environment: {PORT: "7000", DISABLE_PROFILER: "1"}
+    mem_limit: 128m
+    restart: unless-stopped
+  paymentservice:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/paymentservice:v0.10.3
+    environment: {PORT: "50051", DISABLE_PROFILER: "1"}
+    mem_limit: 128m
+    restart: unless-stopped
+  shippingservice:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/shippingservice:v0.10.3
+    environment: {<<: *traced, OTEL_SERVICE_NAME: shippingservice, PORT: "50051"}
+    mem_limit: 128m
+    restart: unless-stopped
+  emailservice:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/emailservice:v0.10.3
+    environment: {<<: *traced, OTEL_SERVICE_NAME: emailservice, PORT: "8080"}
+    mem_limit: 128m
+    restart: unless-stopped
+  recommendationservice:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/recommendationservice:v0.10.3
+    environment: {<<: *traced, OTEL_SERVICE_NAME: recommendationservice, PORT: "8080",
+                  PRODUCT_CATALOG_SERVICE_ADDR: "productcatalogservice:3550"}
+    mem_limit: 450m
+    restart: unless-stopped
+  cartservice:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.3
+    environment: {REDIS_ADDR: "redis-cart:6379"}
+    mem_limit: 128m
+    restart: unless-stopped
+  redis-cart:
+    image: redis:alpine
+    mem_limit: 256m
+    restart: unless-stopped
+  adservice:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/adservice:v0.10.3
+    environment: {PORT: "9555"}
+    mem_limit: 300m
+    restart: unless-stopped
+  loadgenerator:
+    image: us-central1-docker.pkg.dev/google-samples/microservices-demo/loadgenerator:v0.10.3
+    environment: {FRONTEND_ADDR: "frontend:8080", USERS: "${BOUTIQUE_USERS:-10}", RATE: "1"}
+    depends_on: [frontend]
+    mem_limit: 512m
+    restart: unless-stopped

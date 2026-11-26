@@ -155,7 +155,7 @@ cmd_cases() {
   mkdir -p "$raw"
   say "converting $TELEMETRY (the fault-injection plane is left out)"
   # -W: running a module of a package that its __init__ already imported warns; the warning is harmless here.
-  uv run python -W ignore::RuntimeWarning -m rca.ingest.oteldemo "$TELEMETRY" "$raw"
+  uv run python -W ignore::RuntimeWarning -m rca.ingest.otlp OtelDemo "$TELEMETRY" "$raw"
   uv run python -m rca.openrca.oteldemo "$LABELS" "$raw"
   say "preparing the store"
   uv run python -m rca --system OtelDemo prepare

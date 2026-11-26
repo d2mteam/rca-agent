@@ -1,0 +1,56 @@
+# OpenTelemetry collector for the systems under envs/: every signal goes to OTLP-JSON files under /data (a host
+# directory), the same files the OpenTelemetry Demo's collector writes, so one converter (rca.ingest.otlp) reads both.
+#   traces   OTLP (gRPC 4317, HTTP 4318) and Zipkin (9411, v1 and v2)
+#   metrics  docker_stats: CPU, memory, network and block IO of every container, from the docker socket
+#   logs     every container's log file, as docker writes it
+receivers:
+  otlp:
+    protocols:
+      grpc: {endpoint: 0.0.0.0:4317}
+      http: {endpoint: 0.0.0.0:4318}
+  zipkin:
+    endpoint: 0.0.0.0:9411
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock
+    api_version: "1.44"
+    collection_interval: 15s
+    metrics:
+      container.cpu.utilization: {enabled: true}
+      container.cpu.throttling_data.throttled_time: {enabled: true}
+      container.memory.percent: {enabled: true}
+      container.memory.usage.total: {enabled: true}
+      container.network.io.usage.rx_bytes: {enabled: true}
+      container.network.io.usage.tx_bytes: {enabled: true}
+      container.network.io.usage.rx_dropped: {enabled: true}
+      container.network.io.usage.tx_dropped: {enabled: true}
+      container.blockio.io_service_bytes_recursive: {enabled: true}
+      container.restarts: {enabled: true}
+      container.uptime: {enabled: true}
+  filelog/containers:
+    include: [/var/lib/docker/containers/*/*-json.log]
+    start_at: end
+    include_file_path: true
+    operators:
+      - type: container
+        format: docker
+        add_metadata_from_filepath: false
+
+processors:
+  batch: {}
+
+exporters:
+  file/traces:
+    path: /data/traces.jsonl
+    rotation: {max_megabytes: 256, max_days: 30, max_backups: 1000}
+  file/metrics:
+    path: /data/metrics.jsonl
+    rotation: {max_megabytes: 256, max_days: 30, max_backups: 1000}
+  file/logs:
+    path: /data/logs.jsonl
+    rotation: {max_megabytes: 256, max_days: 30, max_backups: 1000}
+
+service:
+  pipelines:
+    traces: {receivers: [otlp, zipkin], processors: [batch], exporters: [file/traces]}
+    metrics: {receivers: [otlp, docker_stats], processors: [batch], exporters: [file/metrics]}
+    logs: {receivers: [otlp, filelog/containers], processors: [batch], exporters: [file/logs]}

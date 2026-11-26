@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from rca import ingest
-from rca.openrca import bank, market, oteldemo, telecom
+from rca.openrca import bank, market, oteldemo, selfrun, telecom
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,8 @@ SYSTEMS = {
     "Market2": System("Market2", market.COMPONENTS, market.REASONS, None, "market2"),
     # Self-run OpenTelemetry Demo, faults injected through flagd (rca.ingest.oteldemo, rca.openrca.oteldemo).
     "OtelDemo": System("OtelDemo", oteldemo.COMPONENTS, oteldemo.REASONS, None),
+    # Systems envs/ runs on this machine, faults injected through docker (rca.ingest.selfrun, rca.openrca.selfrun).
+    **{name: System(name, components, selfrun.REASONS, None) for name, components in selfrun.COMPONENTS.items()},
 }
 
 

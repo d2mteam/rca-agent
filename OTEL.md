@@ -16,7 +16,7 @@ otel/otel.sh session ──► docker compose up (demo 3.1.0 + collector ghi fil
                          ├─ otel/inject.py bật/tắt cờ lỗi của flagd theo lịch, ghi đáp án vào labels.jsonl
                          │
                          └─ hết lịch ──► docker compose down
-otel/otel.sh cases   ──► telemetry/*.jsonl ──(rca.ingest.oteldemo)──► CSV theo ngày ──► kho Parquet
+otel/otel.sh cases   ──► telemetry/*.jsonl ──(rca.ingest.otlp)─────► CSV theo ngày ──► kho Parquet
                          labels.jsonl      ──(rca.openrca.oteldemo)──► query.csv, record.csv
 ```
 
