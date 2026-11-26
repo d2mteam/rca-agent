@@ -11,7 +11,7 @@ bộ dữ liệu [OpenRCA](https://github.com/microsoft/OpenRCA).
 - [OTEL.md](OTEL.md): chạy OpenTelemetry Demo;
 - [HISTORY.md](HISTORY.md): quá trình cải tiến kiến trúc và công cụ, vì sao thêm hay bỏ từng công cụ.
 
-Các mục 1–3 mô tả bài toán và bộ dữ liệu OpenRCA, từng công cụ, và các thuật toán bên dưới.
+Các mục 1–3 mô tả bài toán và bộ dữ liệu OpenRCA, từng công cụ, và cơ sở kỹ thuật của các công cụ.
 
 **Chạy nhanh** trên một hệ tự chạy:
 
@@ -98,7 +98,7 @@ báo cái gì khác bình thường, không kết luận nguyên nhân.
 | `traces` | MicroRank: thành phần hay có mặt trong các trace chậm hoặc lỗi |
 | `onset` | một thành phần bắt đầu lệch lúc nào, và các thành phần gọi nó lệch lúc nào |
 
-Mục 2.5 mô tả chi tiết từng công cụ, mục 3 giải thích các thuật toán.
+Mục 2.5 mô tả chi tiết từng công cụ, mục 3 giải thích cơ sở kỹ thuật của chúng.
 
 ## 1. Giới thiệu
 
@@ -779,7 +779,7 @@ cả giá trị thật, không chỉ nhìn điểm.
 
 ### 2.5 Từng công cụ
 
-Các ví dụ đầu ra lấy từ câu hỏi bank-114 ở mục 2.1, trừ khi ghi khác. Chương 3 giải thích các thuật toán.
+Các ví dụ đầu ra lấy từ câu hỏi bank-114 ở mục 2.1, trừ khi ghi khác. Chương 3 giải thích cơ sở kỹ thuật của các công cụ.
 
 #### `question <câu hỏi>`: đề bài là gì?
 
@@ -917,6 +917,8 @@ Mỗi dòng gồm: điểm, phút đầu tiên đạt điểm 3, trung vị lúc
 nhất, và tên chuỗi dạng `máy|metric`. BARO cho biết Tomcat02 có đĩa, CPU và bộ
 nhớ cùng tăng mạnh, nhưng không cho biết cái nào tăng trước.
 
+Cách BARO tìm điểm đổi và chấm điểm: [mục 3.2](#32-baro-công-cụ-baro).
+
 #### `exclusive <câu hỏi>`: máy nào tự xử lý chậm đi, hay mạng vào máy nào chậm đi?
 
 Phương pháp này lấy từ CRISP (Zhang và cộng sự, USENIX ATC 2022). Vấn đề nó giải
@@ -955,6 +957,8 @@ Mỗi dòng gồm: máy, loại, mức bình thường → mức cao nhất (ms)
 bị lệch. Ở Telecom, database không ghi span, nên toàn bộ thời gian của một truy vấn
 database được tính là `network in` của database đó.
 
+Exclusive time được tính thế nào: [mục 3.1](#31-exclusive-time-công-cụ-exclusive).
+
 #### `traces <câu hỏi>`: máy nào hay xuất hiện trong các request bất thường?
 
 MicroRank là phương pháp của Yu và cộng sự (hội nghị WWW 2021). Ý tưởng: tách
@@ -984,6 +988,8 @@ bất thường mà ít trong nhóm bình thường thì đáng nghi.
 
 Ở câu hỏi này, máy gây lỗi là Tomcat02, nhưng nó không có trong danh sách. Kết quả
 của một công cụ có thể sai; đó là lý do agent phải kiểm chứng.
+
+Cách MicroRank chọn request bất thường và xếp hạng máy: [mục 3.3](#33-microrank-và-pagerank-công-cụ-traces).
 
 #### `onset <câu hỏi> <máy>`: máy này bất thường từ lúc nào, trước hay sau các máy gọi nó?
 
@@ -1023,6 +1029,8 @@ Components calling Tomcat02 (from the traces), by hops, and when their span dura
 
 Tomcat02 bất thường từ 16:21–16:22. Hai máy gọi nó, IG01 và IG02, bất thường từ
 16:23, tức sau nó. Thứ tự này khớp với giả thuyết lỗi ở Tomcat02.
+
+Quy trình tìm thời điểm bắt đầu lệch: [mục 3.4](#34-onset-công-cụ-onset-và-phép-kiểm-mà-red-dùng-lại).
 
 #### `hypothesis` và `submit`: ghi giả thuyết và nộp đáp án
 
@@ -1064,11 +1072,16 @@ bước:
      hơn. Trễ mạng làm mọi lời gọi chậm đều nhau. Mất gói làm phần lớn lời gọi bình
      thường, nhưng một phần bị chậm hẳn hoặc thất bại.
 
-## 3. Các thuật toán
+## 3. Cơ sở kỹ thuật của các công cụ
 
-Bốn thuật toán mà các công cụ dùng: exclusive time, BARO, MicroRank và onset.
+Phần tính toán riêng của bốn công cụ: một đại lượng (exclusive time), hai phương pháp
+(BARO, MicroRank) và một quy trình phát hiện theo ngưỡng (onset). Các công cụ còn lại
+chỉ đếm và tổng hợp theo phút; riêng `red` dùng lại phép kiểm của onset.
 
-### 3.1 Exclusive time: ai thật sự chậm?
+### 3.1 Exclusive time (công cụ `exclusive`)
+
+Exclusive time là một đại lượng: phần thời gian một máy tự làm việc trong một
+request, tức thời lượng span của nó trừ đi phần của các span con.
 
 **Vấn đề.** Một request đi qua nhiều máy theo kiểu gọi nối tiếp: IG gọi Tomcat,
 Tomcat gọi MG. Máy gọi phải ngồi chờ máy được gọi trả lời. Vì vậy, khi MG chậm thì
@@ -1109,9 +1122,10 @@ Mỗi tình huống chỉ còn đúng một con số thay đổi, và nó chỉ 
 - Phép trừ chỉ đúng khi máy gọi các máy khác lần lượt, không gọi song song. Trace
   của Bank gần như luôn như vậy.
 
-### 3.2 BARO: lúc nào hệ thống đổi trạng thái, và chỉ số nào đổi nhiều nhất?
+### 3.2 BARO (công cụ `baro`)
 
-BARO làm hai bước.
+BARO là một phương pháp hai bước: tìm lúc hệ thống đổi trạng thái, rồi xếp hạng các
+chỉ số theo mức đổi sau lúc đó.
 
 **Bước 1: tìm thời điểm thay đổi (BOCPD).** Hãy hình dung đọc một chuỗi số từ đầu
 đến cuối, ví dụ thời gian phản hồi mỗi phút:
@@ -1150,9 +1164,10 @@ vài gai đột biến lúc bình thường không làm lệch hai con số này
 - Mỗi phút được chấm riêng, nên một gai một phút có thể được điểm cao bằng một sự cố
   kéo dài.
 
-### 3.3 PageRank và MicroRank: máy nào hay có mặt trong các request bất thường?
+### 3.3 MicroRank và PageRank (công cụ `traces`)
 
-MicroRank dùng **PageRank cá nhân hóa**: phép nhảy ngẫu nhiên luôn quay về một tập
+MicroRank là một phương pháp xếp hạng máy theo mức có mặt trong các request bất
+thường. Thuật toán cốt lõi của nó là **PageRank cá nhân hóa**: phép nhảy ngẫu nhiên luôn quay về một tập
 nút xuất phát chọn trước, nên điểm của một nút cho biết nó gần các nút xuất phát
 đến mức nào.
 
@@ -1199,7 +1214,10 @@ là mỗi lần đếm được nhân với điểm PageRank ở bước 3.
   thường được 0,04–0,46 điểm.
 - Ở bank-114, máy gây lỗi (Tomcat02) không lọt vào 8 máy đầu.
 
-### 3.4 Onset: máy này bất thường trước hay sau các máy gọi nó?
+### 3.4 Onset (công cụ `onset`, và phép kiểm mà `red` dùng lại)
+
+Onset là một quy trình phát hiện theo ngưỡng: xếp mức lệch của từng giá trị so với
+nền ngay trước nó, ghép các giá trị lệch thành đợt, rồi lấy lúc đợt bắt đầu.
 
 **Ý tưởng.** Lỗi lan từ máy được gọi sang máy gọi. Để kiểm giả thuyết "máy X gây
 lỗi", xem X có bất thường **trước** các máy gọi tới X hay không.
