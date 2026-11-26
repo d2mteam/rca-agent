@@ -6,13 +6,12 @@ mềm gồm nhiều máy và dịch vụ. Agent điều tra trên các hệ th�
 bộ dữ liệu [OpenRCA](https://github.com/microsoft/OpenRCA).
 
 **Tài liệu:**
-- [ARCHITECTURE.md](ARCHITECTURE.md): kiến trúc hiện tại, các tool và luồng agent;
 - [SETUP.md](SETUP.md): cài đặt, dữ liệu OpenRCA, chạy agent;
 - [ENVIRONMENTS.md](ENVIRONMENTS.md): chạy Online Boutique và Sock Shop, bơm lỗi, tạo case;
 - [OTEL.md](OTEL.md): chạy OpenTelemetry Demo.
 
-Phần còn lại của file này đi sâu vào bài toán, bộ dữ liệu OpenRCA, từng tool, các
-thuật toán, và lịch sử các kết quả.
+Sau phần chạy nhanh và kiến trúc hiện tại, các mục 1–4 đi sâu vào bài toán, bộ dữ liệu OpenRCA,
+từng công cụ, các thuật toán và lịch sử các kết quả.
 
 **Chạy nhanh** trên một hệ tự chạy:
 
@@ -29,6 +28,114 @@ uv run python -m rca ui serve                   # http://127.0.0.1:8765: chọn 
 Muốn thử nhanh trong khoảng 2 giờ thì thêm
 `INJECT_ARGS="--warmup 20 --window 20 --spacing 25 --minutes 5"` trước lệnh `session`.
 Đánh đổi là mức nền kém sạch hơn (xem ENVIRONMENTS.md).
+
+## Kiến trúc hiện tại
+
+Agent chỉ được dùng công cụ và dữ liệu, rồi tự suy luận bằng kiến thức của nó. Code
+không viết sẵn luật suy luận nào. Dữ liệu đến từ hai nguồn:
+- **các hệ chạy thật trên máy**, gồm Online Boutique, Sock Shop và OpenTelemetry Demo,
+  với lỗi do ta tự bơm vào. Đây là hướng chính;
+- **bộ benchmark OpenRCA** (Bank, Telecom, Market), giữ lại để làm thước đo.
+
+```mermaid
+flowchart TB
+    subgraph SRC["Nguồn dữ liệu"]
+        E["envs/: Online Boutique, Sock Shop<br/>docker compose + collector OTel<br/>lỗi bơm qua docker"]
+        O["otel/: OpenTelemetry Demo<br/>lỗi bơm qua cờ flagd"]
+        R["Bộ dữ liệu OpenRCA<br/>CSV theo ngày"]
+    end
+    E -- "telemetry/*.jsonl" --> I1["rca/ingest/otlp.py<br/>một Spec cho mỗi hệ"]
+    O -- "telemetry/*.jsonl" --> I1
+    R --> I2["rca/ingest/openrca.py"]
+    I1 --> S[("Kho dữ liệu data/parquet/<br/>trace · log · metric_container · metric_app")]
+    I2 --> S
+    S --> T["rca/core: các công cụ<br/>overview · red · calls · series · logs<br/>baro · exclusive · traces · onset"]
+    T <-->|"MCP; mỗi lần gọi kèm<br/>previous · hypothesis · expect"| A(["Agent điều tra<br/>Claude Code · Codex · Claude API"])
+    A -- "kết luận + chuỗi suy luận" --> V(["Agent phản biện, tùy chọn<br/>phiên riêng, cùng bộ công cụ"])
+    V -- "UPHELD / REFUTED, một lần" --> A
+    A -- "câu trả lời" --> C["rca/openrca: khai lại theo định dạng chấm<br/>và chấm điểm"]
+    E -. "labels.jsonl: lỗi đã bơm" .-> C
+    O -. "labels.jsonl: lỗi đã bơm" .-> C
+```
+
+Test kiểm tra hai ranh giới:
+- `rca/core` không import `rca.ingest` hay `rca.openrca`;
+- các công cụ chỉ đưa ra dữ liệu và thống kê, không kèm phán đoán nào kiểu "chuỗi
+  này là nhiễu".
+
+### Luồng của một case
+
+```mermaid
+flowchart LR
+    Q["Câu hỏi: chỉ có khoảng thời gian<br/>xảy ra sự cố"] --> I["Điều tra theo 6 bước SRE<br/>Triage, RED, USE,<br/>Diagnose, Test, Conclude"]
+    I --> K{"Bật phản biện?"}
+    K -- "có" --> V["Agent phản biện kiểm lại<br/>trong một phiên riêng"]
+    V --> F["Agent điều tra xem xét<br/>và chốt lại"]
+    K -- "không" --> X["Khai lại theo định dạng chấm"]
+    F --> X
+    X --> G["Chấm điểm"]
+```
+
+Quy trình 6 bước theo sách Google SRE ("Effective Troubleshooting") cùng hai phương
+pháp RED và USE. Đó là phương pháp, không ép thứ tự gọi công cụ. Mỗi lần gọi công cụ
+phải ghi `previous` (lần trước cho thấy gì), `hypothesis` (đang kiểm điều gì) và
+`expect` (kết quả nào ủng hộ, kết quả nào bác bỏ); thiếu thì công cụ không chạy.
+Agent phản biện được bật trong Settings → "Agent phản biện". Nó chạy bằng Codex hoặc
+Claude, đọc những gì agent điều tra đã viết, lý do của từng lần gọi công cụ và kết
+luận, tự kiểm lại bằng cùng bộ công cụ, rồi trả lời một lần.
+
+### Kho dữ liệu
+
+| View | Cột chính | Nguồn ở hệ tự chạy |
+|---|---|---|
+| `trace` | `ts`, `cmdb_id`, `trace_id`, `span_id`, `parent_id`, `duration` (ms), `is_call`, `call_target`, `error` (nếu có) | span OTLP hoặc Zipkin |
+| `log` | `ts`, `cmdb_id`, `log_name`, `value` | file log docker của từng container, hoặc log OTLP |
+| `metric_container` | `ts`, `cmdb_id`, `kpi_name`, `value` | `docker_stats` (CPU, RAM, mạng, đĩa) và metric OTLP |
+| `metric_app` | `ts`, `tc`, `sr` (% thành công), `mrt` (thời gian TB), `cnt` | span server của dịch vụ đầu vào, hoặc log request của nó |
+
+Telemetry lấy từ docker chỉ ghi tên hoặc id của container. File `containers.tsv` cho biết
+container nào thuộc dịch vụ compose nào. Collector và load generator chạy cạnh hệ,
+không thuộc hệ, nên bị bỏ khỏi dữ liệu.
+
+### Công cụ
+
+Mọi công cụ nhận khoảng thời gian do agent chọn. Mức "bình thường" là giờ ngay trước
+khoảng đó. Mô tả của mỗi công cụ chỉ nói nó đọc dữ liệu nào, không khuyên cách đọc
+kết quả.
+
+| Công cụ | Cho biết gì |
+|---|---|
+| `overview` | KPI ở điểm vào theo từng phút; thành phần nào có metric, log, trace; thành phần nào trace không phủ tới; tóm tắt chỗ lệch RED |
+| `red` | lưu lượng, lỗi và độ trễ của mọi thành phần theo từng phút, lấy từ số dòng log, dòng HTTP 5xx, số span, span lỗi và thời lượng span; đánh dấu các phút tăng hoặc tụt |
+| `calls` | các cặp bên gọi và bên được gọi trong trace: số lời gọi và thời lượng |
+| `series` | giá trị từng phút của các metric của một thành phần |
+| `logs` | số dòng log mỗi phút và vài dòng mẫu; với `value`, lấy một con số trong dòng log (agent chỉ ra bằng regex) rồi tính trung vị và p95 theo phút |
+| `baro` | BARO: tìm điểm thay đổi trên KPI, rồi xếp hạng mọi metric theo mức lệch |
+| `exclusive` | thời gian xử lý riêng của từng thành phần, lấy từ trace |
+| `traces` | MicroRank: thành phần hay có mặt trong các trace chậm hoặc lỗi |
+| `onset` | một thành phần bắt đầu lệch lúc nào, và các thành phần gọi nó lệch lúc nào |
+
+Chạy một công cụ trực tiếp: `uv run python -m rca --system Boutique inspect --start "YYYY-MM-DD HH:MM" --end "..." red`.
+
+### Những thứ đã bỏ
+
+| Đã bỏ | Lý do |
+|---|---|
+| Hồ sơ hệ thống và "cửa sổ khỏe" | "khỏe" chỉ có nghĩa là không có nhãn ở gần; hồ sơ chứa phán đoán viết sẵn mà model làm theo không kiểm, và nằm cố định trong ngữ cảnh |
+| Các luật suy luận trong prompt và tool `conclude` | rút ra từ các case đã xem đáp án; agent làm theo và chọn bất thường sớm nhất |
+| Vòng giả thuyết có chốt và luồng do code dẫn dắt | code quyết thay model; agent tự do kèm quy trình làm tốt hơn |
+
+### File nằm ở đâu
+
+| Thư mục | Nội dung |
+|---|---|
+| `envs/` | Online Boutique, Sock Shop, collector dùng chung, bộ bơm lỗi docker, `env.sh` |
+| `otel/` | OpenTelemetry Demo: script, bộ bơm lỗi bằng cờ, phần thêm cho collector |
+| `rca/ingest/` | chuyển dữ liệu nguồn thành kho: `otlp.py` (hệ tự chạy), `openrca.py`, `csv_days.py` |
+| `rca/core/` | kho dữ liệu và các công cụ: `tools.py`, `red.py`, `onset.py`, `baro.py`, `microrank.py`, `exclusive_time.py` |
+| `rca/ui/` | server web, agent và các backend, phản biện, MCP, session |
+| `rca/openrca/` | case, định dạng câu trả lời, chấm điểm, baseline thống kê |
+| `ui/` | mã nguồn giao diện React (bản build ở `rca/ui/static/`) |
 
 ## 1. Giới thiệu
 

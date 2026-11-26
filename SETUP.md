@@ -15,7 +15,7 @@ công cụ nằm trong [README.md](README.md).
   - bộ benchmark [OpenRCA](https://github.com/microsoft/OpenRCA) của Microsoft (ICLR 2025). Mỗi câu hỏi đưa ra
     một khoảng 30 phút có sự cố, kèm metric, log và trace. Project dùng hệ **Bank** (136 câu hỏi) và đã thử trên
     hệ **Telecom** (51 câu hỏi).
-- **Cách làm.** Không bắt LLM đọc dữ liệu thô (xem [ARCHITECTURE.md](ARCHITECTURE.md)).
+- **Cách làm.** Không bắt LLM đọc dữ liệu thô (xem mục "Kiến trúc hiện tại" trong [README.md](README.md)).
   - Project có sẵn các công cụ. Mỗi công cụ so dữ liệu với lúc bình thường, rồi in ra một bảng ngắn.
   - Một agent LLM (Claude Code, Codex hoặc Claude API) tự gọi các công cụ theo quy trình troubleshoot của SRE, rồi
     trả lời. Có thể bật thêm một agent thứ hai phản biện kết luận một lần.
