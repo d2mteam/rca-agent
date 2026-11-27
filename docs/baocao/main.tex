@@ -1,0 +1,537 @@
+% !TeX program = pdflatex
+% Overleaf: Settings -> Compiler -> pdfLaTeX.
+\documentclass[14pt,a4paper,oneside]{extreport}
+
+\usepackage{cmap}
+\usepackage{lmodern}
+\usepackage[T5]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[vietnamese]{babel}
+\usepackage[left=2.5cm,right=2.5cm,top=2cm,bottom=2.5cm,footskip=36pt]{geometry}
+\usepackage{indentfirst}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{titletoc}
+\usepackage{caption}
+\usepackage{booktabs,tabularx}
+\usepackage{xurl}
+\usepackage[hidelinks,unicode,vietnamese]{hyperref}
+
+\setlength{\parindent}{36pt}
+\setlength{\parskip}{0pt}
+\setlength{\emergencystretch}{2em}
+\raggedbottom
+\setlist[itemize]{leftmargin=36pt,topsep=5pt,itemsep=0pt,parsep=0pt,partopsep=0pt}
+
+% Kiểu trình bày chương, mục và tiểu mục.
+\titleformat{\chapter}[hang]
+  {\normalfont\fontsize{18}{24}\selectfont\bfseries}{CHƯƠNG~\thechapter:}{0.6em}{}
+\titleformat{name=\chapter,numberless}[hang]{\normalfont\fontsize{18}{24}\selectfont\bfseries}{}{0pt}{}
+\titlespacing{\chapter}{0pt}{0pt}{22pt}
+\titleformat{\section}{\normalfont\fontsize{16}{20}\selectfont\bfseries}{\thesection}{0.45em}{}
+\titlespacing{\section}{0pt}{17pt plus 3pt minus 2pt}{8pt}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection}{0.45em}{}
+\titlespacing{\subsection}{0pt}{10pt plus 2pt minus 1pt}{4pt}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{2}
+
+% Mục lục theo cấp chương, lùi đầu dòng ở mục và tiểu mục.
+\addto\captionsvietnamese{%
+  \renewcommand{\contentsname}{MỤC LỤC}%
+  \renewcommand{\bibname}{TÀI LIỆU THAM KHẢO}%
+  \renewcommand{\tablename}{Bảng}%
+}
+\titlecontents{chapter}[0pt]{\addvspace{3pt}\bfseries}
+  {CHƯƠNG~\thecontentslabel:\enspace}{}{\hfill\normalfont\contentspage}
+\titlecontents{section}[9pt]{\bfseries}
+  {\thecontentslabel\enspace}{}{\hfill\normalfont\contentspage}
+\titlecontents{subsection}[20pt]{}
+  {\thecontentslabel\enspace}{}{\hfill\contentspage}
+\makeatletter
+\newcommand{\reportcontents}{%
+  \begingroup
+  \titleformat{name=\chapter,numberless}[block]
+    {\normalfont\fontsize{18}{24}\selectfont\bfseries\filcenter}{}{0pt}{}%
+  \chapter*{\contentsname}%
+  \endgroup
+  \@starttoc{toc}
+}
+\makeatother
+
+\fancypagestyle{reportpages}{%
+  \fancyhf{}%
+  \fancyfoot[R]{\thepage}%
+  \renewcommand{\headrulewidth}{0pt}%
+}
+\fancypagestyle{plain}[reportpages]{}
+\pagestyle{reportpages}
+
+\captionsetup[table]{font=small,labelfont=bf,position=top,skip=7pt}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\urlstyle{same}
+\hypersetup{
+  pdftitle={RCA Agent: Xác định nguyên nhân gốc sự cố trong hệ thống nhiều service từ dữ liệu giám sát},
+  pdfauthor={Nguyễn Ngọc Phát, Trần Văn Minh, Dương Đình Minh}
+}
+
+\begin{document}
+
+\pagenumbering{roman}
+\reportcontents
+
+\clearpage
+\begin{center}
+  {\fontsize{18}{24}\selectfont\bfseries RCA Agent: Xác định nguyên nhân gốc sự cố trong hệ thống nhiều service từ dữ liệu giám sát\par}
+  \vspace{8pt}
+  Nguyễn Ngọc Phát, Trần Văn Minh, Dương Đình Minh\par
+  {\small Khoa Công nghệ Thông tin, Trường Đại học Công nghệ, ĐHQGHN\par
+  Hà Nội, Việt Nam\par}
+\end{center}
+\begin{center}
+  \phantomsection
+  \addcontentsline{toc}{chapter}{TÓM TẮT}%
+  \fontsize{18}{24}\selectfont\bfseries TÓM TẮT
+\end{center}
+
+Khi một hệ thống gồm nhiều service gặp sự cố, người vận hành phải xác định
+thành phần gây lỗi, thời điểm lỗi bắt đầu và lý do lỗi từ một lượng rất lớn dữ
+liệu giám sát gồm metric, trace và log. Khó khăn nằm ở chỗ nhiều thành phần cùng
+bất thường một lúc, trong đó chỉ một là nguyên nhân gốc, còn lại là hệ quả lan
+ra hoặc nhiễu đã có từ trước; thành phần gây lỗi còn có thể không để lại trace
+nào. Trên bộ dữ liệu OpenRCA, các cách tiếp cận dùng mô hình ngôn ngữ lớn hiện có
+mới giải đúng tối đa 11,34\% số ca, do dữ liệu vượt xa sức chứa của mô hình, do
+mô hình xử lý kém dữ liệu dạng số và dễ bị những bất thường nổi bật dẫn hướng.
+Báo cáo này phân tích các khó khăn đó, so sánh ba cách tiếp cận hiện có (kỹ sư tự
+điều tra, phương pháp thống kê và sử dụng mô hình ngôn ngữ lớn), và đề xuất hướng
+kết hợp: công cụ thống kê tính toán và tóm tắt dữ liệu, agent dùng mô hình ngôn
+ngữ lớn tự điều tra theo phương pháp troubleshooting của kỹ sư SRE trên bản tóm
+tắt đó, và một agent thứ hai phản biện kết luận trước khi chốt. Agent được đánh
+giá trên OpenRCA và trên các hệ thống chạy trên máy có bơm lỗi chủ động, kể cả khi
+agent phải trực tiếp sửa lỗi trên hệ đang chạy.
+
+\medskip
+\noindent\textbf{Từ khóa:} phân tích nguyên nhân gốc, microservice, AIOps, mô hình ngôn ngữ lớn, OpenRCA
+
+\clearpage
+\pagenumbering{arabic}
+
+%=====================================================================
+\chapter{GIỚI THIỆU ĐỀ TÀI}\label{sec:intro}
+%=====================================================================
+
+\section{Bối cảnh và vấn đề}
+
+Các hệ thống phần mềm hiện nay thường được xây dựng từ nhiều service gọi lẫn
+nhau. Khi xảy ra sự cố, người vận hành phải tìm ra nguyên nhân gốc (root cause)
+từ dữ liệu giám sát rồi mới có thể khắc phục. Dữ liệu giám sát gồm ba loại chính:
+\emph{metric} (chuỗi số đo theo thời gian như CPU, bộ nhớ, đĩa, mạng),
+\emph{trace} (đường đi của từng request qua các service) và \emph{log} (các dòng
+nhật ký do service ghi ra). Từ những dữ liệu này, người vận hành cần trả lời ba
+câu hỏi:
+\begin{itemize}
+\item \textbf{Thành phần nào} gây ra lỗi?
+\item Lỗi \textbf{bắt đầu lúc nào}?
+\item \textbf{Vì sao} lỗi xảy ra?
+\end{itemize}
+
+Bài toán này khó vì ba lý do:
+\begin{itemize}
+\item \textbf{Dữ liệu rất nhiều.} Mỗi lần người dùng bấm ``đặt hàng'' trên một trang
+bán hàng, request có thể đi qua cả chục service. Mỗi service ghi lại một đoạn trace
+và vài dòng log, trong khi metric của từng service được đo liên tục, vài giây một
+lần. Với hàng nghìn người dùng mỗi phút, chỉ sau một ngày đã có hàng triệu span
+trace, dòng log và giá trị metric.
+\item \textbf{Triệu chứng thường không nằm ở chỗ gây lỗi.} Service gọi tới service
+hỏng cũng chậm theo, vì phải chờ. Trong khi đó, chính thành phần hỏng có thể
+không ghi trace nào, ví dụ một web server, một database hay một cache.
+\item \textbf{Lúc bình thường dữ liệu cũng có nhiễu.} CPU thỉnh thoảng vọt lên, đĩa
+có những đợt đọc ngắn, một số chỉ số gần như không đổi rồi nhích nhẹ. Không phải
+chỗ nào lệch cũng là lỗi.
+\end{itemize}
+
+Vì vậy, khi sự cố xảy ra, nhiều thành phần cùng có dấu hiệu bất thường: một số là
+hệ quả lan ra từ nguyên nhân gốc, một số là nhiễu đã có từ trước và không liên
+quan. Bài toán đặt ra là xác định đúng nguyên nhân gốc giữa các hệ quả và nhiễu
+này, đồng thời đưa ra bằng chứng cụ thể để người vận hành đủ tin tưởng mà quyết
+định cách xử lý.
+
+\section{Dữ liệu sử dụng}
+
+Đề tài sử dụng hai nguồn dữ liệu: bộ benchmark OpenRCA, và các hệ thống chạy
+trên máy của nhóm có bơm lỗi chủ động.
+
+\subsection{Bộ dữ liệu OpenRCA}
+
+OpenRCA \cite{openrca} được công bố tại ICLR 2025, được thiết kế để đánh giá khả
+năng tìm nguyên nhân gốc của các mô hình ngôn ngữ lớn (LLM). Các đặc điểm chính
+được tóm tắt ở Bảng~\ref{tab:openrca}.
+
+\begin{table}[htbp]
+\centering
+\caption{Đặc điểm của bộ dữ liệu OpenRCA}
+\label{tab:openrca}
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.26\textwidth}Y@{}}
+\toprule
+\textbf{Đặc điểm} & \textbf{Mô tả} \\
+\midrule
+Quy mô & 335 ca lỗi thuộc 3 hệ thống: Telecom, Bank và Market \\
+Dung lượng & 68,5 GB dữ liệu giám sát \\
+Loại dữ liệu & Metric, trace và log \\
+Cấu trúc mỗi ca & Một câu hỏi về một khoảng thời gian 30 phút và một đáp án đúng \\
+Phạm vi đề tài sử dụng & Bank là chính (136 câu hỏi trong 10 ngày), thử thêm Telecom (51 câu hỏi) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Mỗi câu hỏi yêu cầu xác định một hoặc nhiều trường trong số: thành phần gây lỗi,
+thời điểm bắt đầu lỗi và lý do lỗi. Thời điểm được phép lệch tối đa 60 giây,
+thành phần và lý do phải khớp đúng với danh sách đáp án. Một câu trả lời chỉ
+được tính là đúng khi tất cả các trường được hỏi đều đúng.
+
+Trong hệ thống Bank, không phải thành phần nào cũng có đủ ba loại dữ liệu. Trace
+đi qua các máy IG, Tomcat, MG và các container docker, nhưng không đi qua web
+server (apache), database (Mysql) và cache (Redis). Lỗi ở các thành phần này chỉ
+có thể tìm qua metric của chính nó, và qua log nếu nó có log.
+
+\subsection{Các hệ thống chạy trên máy}
+
+OpenRCA là dữ liệu đã ghi sẵn: người giải chỉ quan sát được, không thể kiểm tra
+một giả thuyết trên hệ thống đang chạy. Nhãn của nó là thời điểm bơm lỗi, có lúc
+lệch với lúc hiện tượng thực sự xuất hiện. Để có đáp án chắc chắn và có thể kiểm
+tra trên hệ thật, nhóm dựng thêm ba hệ microservices mã nguồn mở chạy bằng
+docker compose trên một máy (Bảng~\ref{tab:selfrun}), kèm một collector
+OpenTelemetry thu metric, trace và log, và một bộ bơm lỗi tác động từ bên ngoài
+qua docker.
+
+\begin{table}[htbp]
+\centering
+\caption{Các hệ thống chạy trên máy của nhóm}
+\label{tab:selfrun}
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.28\textwidth}>{\raggedright\arraybackslash}p{0.22\textwidth}Y@{}}
+\toprule
+\textbf{Hệ thống} & \textbf{Quy mô} & \textbf{Cách bơm lỗi} \\
+\midrule
+Online Boutique \cite{boutique} (Google, v0.10.3) & 11 service và bộ tạo tải & dừng, tạm dừng container; trễ mạng, mất gói (\texttt{tc netem}); giới hạn CPU \\
+Sock Shop (Weaveworks) & 14 service và bộ tạo tải & như trên \\
+OpenTelemetry Demo \cite{oteldemo} (3.1.0) & khoảng 20 container & các cờ lỗi có sẵn của demo \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Mỗi lần bơm lỗi, bộ bơm ghi lại thành phần, loại lỗi và thời điểm làm đáp án.
+Phần telemetry của chính hệ thống bơm lỗi được loại khỏi dữ liệu, để agent không
+đọc được lỗi nào đang bật.
+
+\section{Khó khăn hiện tại}
+
+\subsection{Dữ liệu quá lớn để đưa hết cho LLM}
+Lượng dữ liệu giám sát vượt xa sức chứa của các mô hình ngôn ngữ lớn. Lấy ví dụ
+một ca của hệ thống Bank ngày 4/3/2021 trong khoảng 14:30--15:00: riêng phần
+trace đã có 589.067 span, tương đương khoảng 26,7 triệu token. Con số này gấp
+khoảng 200 lần cửa sổ ngữ cảnh 128 nghìn token của các mô hình được dùng trong
+OpenRCA \cite{openrca}. Do đó, không thể đưa toàn bộ dữ liệu vào mô hình để mô
+hình tự tìm nguyên nhân; dữ liệu bắt buộc phải được lọc hoặc tóm tắt trước.
+
+\subsection{Lọc theo quy tắc cố định không đủ}
+Bảng~\ref{tab:baseline} tổng hợp kết quả tốt nhất của các cách tiếp cận được
+đánh giá trong OpenRCA.
+
+\begin{table}[htbp]
+\centering
+\caption{Kết quả tốt nhất của các cách tiếp cận hiện có trên OpenRCA \cite{openrca}}
+\label{tab:baseline}
+\small
+\begin{tabularx}{\textwidth}{@{}Y>{\centering\arraybackslash}p{0.23\textwidth}@{}}
+\toprule
+\textbf{Cách làm} & \textbf{Độ chính xác} \\
+\midrule
+Lọc mạnh: mỗi phút giữ 1 giá trị, chỉ giữ 53/1.263 loại metric (còn khoảng 100 nghìn token), Claude 3.5 & 3,88\% \\
+Lọc ``hoàn hảo'': cho sẵn đúng các metric liên quan, Claude 3.5 & 5,37\% \\
+Lọc ``hoàn hảo'', Gemini 1.5 Pro & 7,16\% \\
+Agent tự viết code truy vấn dữ liệu (RCA-agent) & 11,34\% \\
+Các ca phải đúng đồng thời cả thành phần, thời điểm và lý do & 0\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Có thể thấy, ngay cả khi được cho sẵn đúng các metric liên quan -- điều không
+thể làm được ngoài thực tế vì khi đó ta chưa biết nguyên nhân -- kết quả cũng
+chỉ đạt 5,37--7,16\%. Cách tốt nhất hiện nay là để agent tự viết code truy vấn
+dữ liệu, nhưng cũng mới đạt 11,34\%. Với các ca đòi hỏi tìm đúng đồng thời cả
+thành phần, thời điểm và lý do, tỷ lệ đúng là 0\%.
+
+\subsection{Các kiểu sai cụ thể}
+Đếm lại từ kết quả từng ca mà OpenRCA công bố, nhóm nhận thấy ba kiểu sai điển
+hình:
+\begin{itemize}
+\item \textbf{Sai thời điểm:} 28,6\% thời điểm do agent đưa ra nằm ngoài khoảng
+xảy ra sự cố, tức là agent đã chọn nhầm một bất thường có từ trước. Trong khi
+đó, đáp án đúng nằm trong khoảng sự cố ở 329/330 trường hợp.
+\item \textbf{Sai loại lỗi:} 76,1\% số ca lỗi mạng bị agent trả lời thành lỗi
+CPU, bộ nhớ hoặc đĩa, tức là những bất thường dễ thấy hơn.
+\item \textbf{Code của agent chạy lỗi:} khi tình huống này xảy ra, kết quả giảm
+16--18\% với Claude và GPT, và giảm tới 68\% với Gemini.
+\end{itemize}
+
+\subsection{Thành phần không có trace}
+Hệ thống thật hiếm khi được trace đầy đủ. Ngoài apache, Mysql và Redis của
+Bank, trong Online Boutique nhiều service cũng không để lại span nào, ví dụ
+\texttt{shippingservice} và \texttt{paymentservice}. Khi lỗi nằm ở một thành phần
+như vậy, mọi phương pháp dựa trên trace đều không thấy nó: triệu chứng chỉ hiện ra
+ở service gọi tới nó, và service gọi tới rất dễ bị nhầm là nguyên nhân.
+
+\subsection{Nguyên nhân chung}
+Dữ liệu giám sát chủ yếu là con số và mã định danh, loại dữ liệu mà LLM xử lý
+kém. Vì không thể xem hết dữ liệu, agent buộc phải chọn xem phần nào, và chính
+việc chọn này là chỗ đang sai: agent dễ bị thu hút bởi các bất thường dễ thấy
+nhưng không phải nguyên nhân gốc, như nhiễu có từ trước hay các đột biến CPU,
+bộ nhớ, đĩa. Khi có công cụ phân tích, agent lại có xu hướng tin luôn kết quả
+đứng đầu của công cụ thay vì kiểm lại.
+
+\section{Mục tiêu và bố cục báo cáo}
+
+Tóm lại, bài toán xác định nguyên nhân gốc khó vì dữ liệu lớn hơn nhiều lần sức
+chứa của LLM, vì nhiều thành phần cùng bất thường trong khi thành phần gây lỗi có
+thể không để lại trace, và vì agent dễ bị dẫn hướng bởi những bất thường nổi bật
+nhất. Vấn đề cốt lõi vì vậy không chỉ nằm ở việc thiếu một mô hình mạnh hơn, mà ở
+chỗ \emph{làm sao để agent nhìn đúng phần dữ liệu cần xem và kiểm lại kết luận
+của mình}.
+
+Đề tài đặt ra các mục tiêu sau:
+\begin{itemize}
+\item Xây dựng một bộ công cụ phân tích để tính toán và tóm tắt dữ liệu thay cho
+LLM. Mỗi công cụ chỉ báo chỗ nào khác bình thường và chạy được trên mọi hệ thống có dữ liệu ở cùng một định dạng.
+\item Để agent tự điều tra theo phương pháp troubleshooting của kỹ sư SRE như một
+hướng dẫn, không ép thứ tự gọi công cụ bằng code; mỗi lần gọi công cụ, agent phải
+ghi rõ đang kiểm giả thuyết nào.
+\item Dùng một agent thứ hai, chạy độc lập, để phản biện kết luận trước khi chốt
+câu trả lời.
+\item Đánh giá agent trên OpenRCA và trên các hệ thống chạy trên máy với đáp án
+chắc chắn, kể cả ở chế độ agent thao tác trực tiếp để sửa lỗi trên hệ đang chạy.
+\end{itemize}
+
+Phần còn lại của báo cáo được tổ chức như sau. Chương~\ref{sec:related} trình bày
+các phương pháp hiện có và nhận xét ưu, nhược điểm. Chương~\ref{sec:method} trình
+bày phương pháp của nhóm. Chương~\ref{sec:eval} trình bày kết quả kiểm nghiệm
+trên OpenRCA và trên các hệ thống chạy trên máy.
+
+%=====================================================================
+\chapter{CÁC PHƯƠNG PHÁP HIỆN CÓ}\label{sec:related}
+%=====================================================================
+
+\section{Quy trình xử lý sự cố}
+
+Trong thực tế, việc xử lý sự cố thường đi theo năm bước: (1) phát hiện sự cố,
+thường thông qua cảnh báo; (2) khoanh vùng phần hệ thống bị ảnh hưởng; (3) tìm
+nguyên nhân gốc; (4) xử lý; và (5) rút kinh nghiệm sau sự cố. Các cách làm hiện
+nay khác nhau chủ yếu ở bước thứ ba. Phần dưới đây trình bày ba cách tiếp cận
+chính cho bước này: kỹ sư tự điều tra, các phương pháp thống kê trên dữ liệu giám
+sát, và sử dụng mô hình ngôn ngữ lớn.
+
+\section{Kỹ sư tự điều tra}
+
+Hệ thống giám sát, ví dụ Prometheus \cite{prometheus} và Grafana
+\cite{grafana} cho metric, ELK \cite{elk} hoặc Loki \cite{loki} cho log, gửi
+cảnh báo khi một chỉ số vượt ngưỡng. Kỹ sư trực sau đó xem dashboard, đọc log và
+trace để lần ra nguyên nhân. Sách Site Reliability Engineering của Google
+\cite{srebook} mô tả việc này như một vòng lặp: \emph{Triage} (đánh giá mức độ
+sự cố), \emph{Examine} (xem dữ liệu), \emph{Diagnose} (đưa ra giả thuyết),
+\emph{Test} (kiểm giả thuyết) và \emph{Treat} (xử lý). Hai phương pháp hay dùng ở
+bước Examine:
+\begin{itemize}
+\item \textbf{RED} \cite{red}: với mỗi service trên đường đi của request, xem số
+request (Rate), số lỗi (Errors) và thời gian xử lý (Duration).
+\item \textbf{USE} \cite{use}: với mỗi tài nguyên (CPU, bộ nhớ, đĩa, mạng) của mỗi
+thành phần, xem mức dùng (Utilisation), mức bão hoà (Saturation) và lỗi (Errors).
+\end{itemize}
+
+\textit{Ưu điểm:}
+\begin{itemize}
+\item Kỹ sư có hiểu biết về hệ thống, nên phân biệt được nguyên nhân gốc với hệ
+quả lan ra.
+\item Việc điều tra theo trình tự hợp lý, giả thuyết được kiểm tra lại trước khi
+kết luận, và có thể kiểm tra trực tiếp trên hệ đang chạy.
+\item Kết luận có bằng chứng cụ thể, dễ giải thích cho người khác.
+\end{itemize}
+
+\textit{Nhược điểm:}
+\begin{itemize}
+\item Tốn thời gian, nhất là khi nhiều cảnh báo xuất hiện cùng lúc.
+\item Phụ thuộc nhiều vào kinh nghiệm của người trực.
+\item Con người không thể tự xem hết lượng dữ liệu rất lớn, nên dễ bỏ sót dấu
+hiệu.
+\end{itemize}
+
+\section{Các phương pháp thống kê trên dữ liệu giám sát}
+
+Nhóm phương pháp này tự động xếp hạng các thành phần hoặc các chỉ số theo mức
+độ khả nghi, không dùng LLM. Chúng thường chia theo nguồn dữ liệu.
+
+\textbf{Trên metric.} Cách đơn giản nhất là so mỗi điểm với trung bình và độ lệch
+chuẩn (z-score) của một giai đoạn tham chiếu. BARO \cite{baro} dùng thuật toán
+BOCPD \cite{bocpd} để tìm thời điểm hệ thống đổi trạng thái trên các chuỗi độ trễ
+và lỗi, rồi chấm mỗi chuỗi metric bằng (x $-$ trung vị) / IQR của giai đoạn trước
+thời điểm đó và xếp hạng theo điểm cao nhất.
+
+\textbf{Trên trace.} TraceRCA \cite{tracerca} đánh dấu các trace bất thường rồi tìm
+thành phần xuất hiện nhiều trong trace bất thường mà ít trong trace bình thường.
+MicroRank \cite{microrank} chạy PageRank cá nhân hoá trên đồ thị giữa operation
+và trace cho hai nhóm trace bất thường và bình thường, rồi kết hợp bằng công thức
+phổ (spectrum) để xếp hạng. Phân tích đường găng như CRISP \cite{crisp} tính phần
+thời gian mà mỗi span thực sự tự xử lý (exclusive time), để một service chỉ đang
+chờ service phía sau không bị tính là chậm.
+
+Các phương pháp này thường được đánh giá trên các benchmark như RCAEval
+\cite{rcaeval}, trong đó thời điểm bơm lỗi được cho sẵn.
+
+\textit{Ưu điểm:}
+\begin{itemize}
+\item Nhanh, chạy được trên toàn bộ dữ liệu, kết quả lặp lại được.
+\item Không phụ thuộc vào kinh nghiệm của người trực hay chất lượng của một mô
+hình ngôn ngữ.
+\end{itemize}
+
+\textit{Nhược điểm:}
+\begin{itemize}
+\item \textbf{Không phân biệt được nhiễu với lỗi:} chấm từng chuỗi riêng lẻ nên
+những chuỗi gần như không đổi rồi nhích nhẹ, hay tác vụ định kỳ, cũng có điểm rất
+cao.
+\item \textbf{Cần biết trước thời điểm lỗi:} nhiều phương pháp được đánh giá với
+thời điểm bơm lỗi cho sẵn, trong khi ngoài thực tế đó là một phần của bài toán.
+\item \textbf{Phương pháp trên trace chỉ thấy thành phần có span.}
+\item \textbf{Chỉ cho ra một bảng xếp hạng:} không nói được vì sao lỗi xảy ra và
+không giải thích chuỗi diễn biến dẫn tới triệu chứng.
+\end{itemize}
+
+\section{Sử dụng mô hình ngôn ngữ lớn}
+
+Gần đây, nhiều tổ chức bắt đầu dùng LLM để hỗ trợ tìm nguyên nhân gốc. Một số
+công ty lớn đã công bố hệ thống nội bộ theo hướng này, ví dụ RCACopilot của
+Microsoft \cite{rcacopilot} và hệ thống hỗ trợ điều tra sự cố của Meta
+\cite{meta}. Ở phía nghiên cứu, OpenRCA \cite{openrca} thử nghiệm cả việc đưa dữ
+liệu đã lọc trực tiếp cho LLM lẫn việc để một agent LLM tự viết code truy vấn dữ
+liệu. Cách tổ chức agent phổ biến là vòng lặp ReAct \cite{react}: mô hình xen kẽ
+giữa suy luận và gọi công cụ. Các benchmark mới hơn như AIOpsLab \cite{aiopslab}
+và SREGym \cite{sregym} chạy agent trên hệ thống thật, cho phép agent chạy lệnh
+kiểm tra và khắc phục lỗi, và chấm phần khắc phục bằng việc hệ thống có hồi phục
+hay không.
+
+\textit{Ưu điểm:}
+\begin{itemize}
+\item Có khả năng suy luận và giải thích kết quả bằng ngôn ngữ tự nhiên, gần
+giống con người.
+\item Có sẵn kiến thức chung về hệ thống phần mềm và các loại lỗi phổ biến.
+\item Làm việc nhanh, không phụ thuộc vào người trực.
+\end{itemize}
+
+\textit{Nhược điểm:}
+\begin{itemize}
+\item \textbf{Không đưa hết dữ liệu vào được:} dữ liệu giám sát lớn hơn rất
+nhiều lần sức chứa của mô hình.
+\item \textbf{Xử lý dữ liệu số và tính toán kém:} dữ liệu giám sát chủ yếu là
+con số và mã định danh; LLM khó tự so sánh, thống kê hay phát hiện bất thường
+chính xác trên loại dữ liệu này.
+\item \textbf{Dễ bị nhiễu dẫn hướng:} LLM dễ bị thu hút bởi những bất thường rõ
+ràng nhưng không liên quan, như nhiễu đã có từ trước hay đột biến CPU, bộ nhớ,
+đĩa, thay vì nguyên nhân gốc thực sự.
+\item \textbf{Tin công cụ quá mức:} khi được cho công cụ, agent thường lấy luôn kết
+quả đứng đầu của công cụ làm kết luận, kể cả khi kết quả đó sai \cite{overreliance};
+thêm lời dặn trong prompt chỉ giảm được một phần, còn kiểm chứng độc lập trong một
+lượt riêng cho hiệu quả rõ hơn \cite{trusting}.
+\item \textbf{Quy trình cứng làm hại:} agent bị code ép theo một chuỗi bước cố định
+đạt kết quả thấp hơn agent được tự do điều tra, vì bước cố định thường bỏ sót đúng
+bằng chứng quyết định \cite{freetolook}.
+\item \textbf{Phụ thuộc nặng vào chất lượng mô hình:} kết quả thay đổi nhiều giữa
+các mô hình; khi code do agent viết chạy lỗi, kết quả của mô hình yếu hơn giảm
+mạnh hơn hẳn.
+\item \textbf{Khó kiểm chứng:} khi agent tự quyết định xem dữ liệu nào, kết luận
+có thể không kèm bằng chứng rõ ràng.
+\end{itemize}
+
+\section{Nhận xét}
+
+Bảng~\ref{tab:compare} so sánh ba cách tiếp cận theo các tiêu chí chính. Có thể
+thấy chúng có điểm mạnh bổ sung cho nhau. Kỹ sư có trình tự điều tra hợp lý và
+biết kiểm chứng, nhưng chậm và không xem hết được dữ liệu. Phương pháp thống kê
+tính được trên toàn bộ dữ liệu nhưng không phân biệt được nhiễu và không giải
+thích được kết quả. LLM nhanh và suy luận được, nhưng xử lý con số kém, dễ bị
+nhiễu dẫn hướng và dễ tin công cụ quá mức.
+
+\begin{table}[htbp]
+\centering
+\caption{So sánh ba cách tiếp cận hiện có}
+\label{tab:compare}
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.22\textwidth}YYY@{}}
+\toprule
+\textbf{Tiêu chí} & \textbf{Kỹ sư tự điều tra} & \textbf{Phương pháp thống kê} & \textbf{Sử dụng LLM} \\
+\midrule
+Trình tự điều tra & Hợp lý, có kiểm chứng & Cố định theo thuật toán & Agent tự chọn dữ liệu \\
+Tốc độ & Chậm & Nhanh & Nhanh \\
+Lượng dữ liệu & Không xem hết & Xem hết & Không chứa hết \\
+Xử lý con số & Có công cụ hỗ trợ & Tốt & Kém, dễ bị nhiễu \\
+Phân biệt nhiễu với lỗi & Tốt & Kém & Tuỳ mô hình \\
+Suy luận, giải thích & Có & Không & Có \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Từ nhận xét trên, đề tài hướng tới việc kết hợp ưu điểm của cả ba cách:
+\begin{itemize}
+\item Dùng các phương pháp thống kê làm công cụ cho agent, để tính toán và tổng
+hợp dữ liệu thay cho phần việc mà LLM làm kém, thay vì dùng kết quả xếp hạng của
+chúng làm đáp án.
+\item Để LLM suy luận trên dữ liệu đã được tổng hợp, theo phương pháp
+troubleshooting của kỹ sư SRE như một hướng dẫn chứ không phải chuỗi bước cố định.
+\item Thêm một bước phản biện độc lập trước khi chốt kết luận, để giảm việc tin công
+cụ quá mức và bị nhiễu dẫn hướng.
+\item Kiểm nghiệm trên hệ thống chạy thật, nơi agent có thể kiểm tra giả thuyết và
+thao tác để khắc phục lỗi như một kỹ sư trực.
+\end{itemize}
+
+%=====================================================================
+\chapter{PHƯƠNG PHÁP CỦA NHÓM}\label{sec:method}
+%=====================================================================
+
+% TODO: hoàn thiện ở bước sau (nguồn: docs/phương pháp của nhóm.md,
+% docs/nội dung phương pháp của nhóm.md).
+
+%=====================================================================
+\chapter{KIỂM NGHIỆM THỰC TẾ}\label{sec:eval}
+%=====================================================================
+
+% TODO: hoàn thiện ở bước sau.
+
+\begin{thebibliography}{99}
+\addcontentsline{toc}{chapter}{TÀI LIỆU THAM KHẢO}
+\raggedright
+\bibitem{openrca} J. Xu, Q. Zhang, Z. Zhong, S. He, C. Zhang, Q. Lin, D. Pei, P. He, D. Zhang, and Q. Zhang, ``OpenRCA: Can large language models locate the root cause of software failures?,'' in \textit{Proc. Int. Conf. Learning Representations (ICLR)}, 2025.
+\bibitem{rcacopilot} Y. Chen, H. Xie, M. Ma, Y. Kang, X. Gao, L. Shi, Y. Cao, X. Gao, H. Fan, M. Wen, J. Zeng, S. Ghosh, X. Zhang, C. Zhang, Q. Lin, S. Rajmohan, D. Zhang, and T. Xu, ``Automatic root cause analysis via large language models for cloud incidents,'' in \textit{Proc. 19th European Conf. Computer Systems (EuroSys)}, 2024, pp. 674--688.
+\bibitem{meta} Meta Engineering, ``Leveraging AI for efficient incident response,'' \textit{Engineering at Meta}, Jun. 2024. [Online]. Available: \url{https://engineering.fb.com/2024/06/24/data-infrastructure/leveraging-ai-for-efficient-incident-response/}
+\bibitem{prometheus} Prometheus Authors, ``Prometheus: Monitoring system and time series database.'' [Online]. Available: \url{https://prometheus.io}
+\bibitem{grafana} Grafana Labs, ``Grafana: The open observability platform.'' [Online]. Available: \url{https://grafana.com}
+\bibitem{elk} Elastic, ``The Elastic Stack (Elasticsearch, Logstash, Kibana).'' [Online]. Available: \url{https://www.elastic.co/elastic-stack}
+\bibitem{loki} Grafana Labs, ``Grafana Loki: Log aggregation system.'' [Online]. Available: \url{https://grafana.com/oss/loki/}
+\bibitem{srebook} B. Beyer, C. Jones, J. Petoff, and N. R. Murphy, Eds., \textit{Site Reliability Engineering: How Google Runs Production Systems}. O'Reilly Media, 2016, ch. ``Effective Troubleshooting.''
+\bibitem{red} T. Wilkie, ``The RED method: How to instrument your services,'' Grafana Labs, 2018. [Online]. Available: \url{https://grafana.com/blog/2018/08/02/the-red-method-how-to-instrument-your-services/}
+\bibitem{use} B. Gregg, ``The USE method.'' [Online]. Available: \url{https://www.brendangregg.com/usemethod.html}
+\bibitem{baro} L. Pham, H. Ha, and H. Zhang, ``BARO: Robust root cause analysis for microservices via multivariate Bayesian online change point detection,'' in \textit{Proc. ACM Int. Conf. Foundations of Software Engineering (FSE)}, 2024.
+\bibitem{bocpd} R. P. Adams and D. J. C. MacKay, ``Bayesian online changepoint detection,'' arXiv:0710.3742, 2007.
+\bibitem{tracerca} Z. Li et al., ``Practical root cause localization for microservice systems via trace analysis,'' in \textit{Proc. IEEE/ACM Int. Symp. Quality of Service (IWQoS)}, 2021.
+\bibitem{microrank} G. Yu et al., ``MicroRank: End-to-end latency issue localization with extended spectrum analysis in microservice environments,'' in \textit{Proc. The Web Conference (WWW)}, 2021.
+\bibitem{crisp} Z. Zhang et al., ``CRISP: Critical path analysis of large-scale microservice architectures,'' in \textit{Proc. USENIX Annual Technical Conference (ATC)}, 2022.
+\bibitem{rcaeval} L. Pham et al., ``RCAEval: A benchmark for root cause analysis of microservice systems with telemetry data,'' arXiv:2412.17015, 2024.
+\bibitem{react} S. Yao et al., ``ReAct: Synergizing reasoning and acting in language models,'' in \textit{Proc. Int. Conf. Learning Representations (ICLR)}, 2023.
+\bibitem{aiopslab} Y. Chen et al., ``AIOpsLab: A holistic framework to evaluate AI agents for enabling autonomous clouds,'' arXiv:2501.06706, 2025.
+\bibitem{sregym} ``SREGym,'' arXiv:2605.07161.
+\bibitem{overreliance} ``Agents' overreliance on unreliable tools,'' arXiv:2609.05587.
+\bibitem{trusting} ``Trusting the tool,'' arXiv:2610.32876.
+\bibitem{freetolook} ``Free to look, free to reason,'' arXiv:2610.35767.
+\bibitem{boutique} Google Cloud Platform, ``Online Boutique (microservices-demo).'' [Online]. Available: \url{https://github.com/GoogleCloudPlatform/microservices-demo}
+\bibitem{oteldemo} OpenTelemetry, ``OpenTelemetry Demo.'' [Online]. Available: \url{https://opentelemetry.io/docs/demo/}
+\end{thebibliography}
+
+\end{document}
