@@ -137,11 +137,12 @@ class Run(threading.Thread):
                 message = REVISE.format(reply=reply.strip())
                 self.emit({"kind": "phase", "phase": "revise", "text": message})
                 return "revise", message
+        open_count = bool(self.task.get("open"))  # the question gave no number of failures
         if stage in ("investigate", "revise"):
-            message = answer_format.request(system)
+            message = answer_format.request(system, open_count)
             self.emit({"kind": "phase", "phase": "format", "text": message})
             return "format", message
-        answers, problems = answer_format.parse(text, system)
+        answers, problems = answer_format.parse(text, system, open_count)
         self.emit({"kind": "answer", "answers": [asdict(a) for a in answers], "problems": problems})
         if problems and stage == "format":
             message = answer_format.correction(problems)

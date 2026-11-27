@@ -14,11 +14,14 @@ from rca.openrca import systems
 from rca.openrca.scoring import TIME_FORMAT, Answer
 
 
-def request(system: str) -> str:
+def request(system: str, open_count: bool = False) -> str:
+    """open_count: the question did not say how many failures there were, so any number (none included) is fine."""
     space = systems.get(system)
+    each = ("with one object per incident you found, and an empty list if you found none" if open_count
+            else "with one object per failure the question asks about")
     return ("Your investigation is over; do not call any more tools. Restate your answer for scoring as JSON:\n"
             '{"answers": [{"time": "YYYY-MM-DD HH:MM:SS", "component": "...", "reason": "..."}]}\n'
-            "with one object per failure the question asks about. component must be one of: "
+            f"{each}. component must be one of: "
             + ", ".join(space.components) + ". reason must be one of: " + "; ".join(space.reasons) + ". "
             "Pick the ones closest to what you concluded, and fill every field even if the question asks only some.")
 
@@ -27,7 +30,7 @@ def correction(problems: list[str]) -> str:
     return "That reply cannot be scored: " + "; ".join(problems) + ". Reply with the corrected JSON."
 
 
-def parse(text: str, system: str) -> tuple[list[Answer], list[str]]:
+def parse(text: str, system: str, open_count: bool = False) -> tuple[list[Answer], list[str]]:
     """The answers in a reply and what is wrong with their form (empty when every answer can be scored)."""
     fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
     raw = fenced.group(1) if fenced else (m.group(0) if (m := re.search(r"\{.*\}", text, re.S)) else None)
@@ -38,7 +41,7 @@ def parse(text: str, system: str) -> tuple[list[Answer], list[str]]:
     except json.JSONDecodeError as e:
         return [], [f"the JSON does not parse ({e})"]
     items = data.get("answers") if isinstance(data, dict) else None
-    if not isinstance(items, list) or not items:
+    if not isinstance(items, list) or (not items and not open_count):
         return [], ['expected {"answers": [...]} with at least one answer']
     space, answers, problems = systems.get(system), [], []
     for i, item in enumerate(items, 1):

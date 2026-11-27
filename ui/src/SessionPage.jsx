@@ -177,9 +177,11 @@ function Step({ step, n }) {
       return (
         <div className="msg msg-user">
           <div className="bubble">
-            <div className="bubble-meta">
-              {cstWindow(step.window)} · hỏi {(step.asks || []).map((a) => ASKS[a] || a).join(", ")}
-            </div>
+            {step.window && (
+              <div className="bubble-meta">
+                {cstWindow(step.window)} · hỏi {(step.asks || []).map((a) => ASKS[a] || a).join(", ")}
+              </div>
+            )}
             {step.text}
           </div>
         </div>

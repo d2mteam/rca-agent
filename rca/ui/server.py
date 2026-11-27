@@ -54,6 +54,16 @@ class App:
     def case(self, system: str, case_id: str):
         return next((c for c in self.cases(system) if c.case_id == case_id), None)
 
+    def questions(self, system: str) -> list[dict]:
+        """Questions not shaped like OpenRCA's window (a complaint, an alert, a postmortem, a control), from
+        data/questions/<System>.json: {id, kind, text, tools_case (a case of the system, for the tools), truth (the
+        case whose fault answers it, or null when nothing was wrong)}."""
+        path = self.data / "questions" / f"{systems.get(system).path}.json"
+        return json.loads(path.read_text()) if path.exists() else []
+
+    def question(self, system: str, question_id: str) -> dict | None:
+        return next((q for q in self.questions(system) if q["id"] == question_id), None)
+
     def system_list(self) -> list[dict]:
         out = []
         for name, s in systems.SYSTEMS.items():
@@ -70,16 +80,21 @@ class App:
             counts[meta["case"]] = counts.get(meta["case"], 0) + 1
         fmt = lambda ts: datetime.fromtimestamp(ts, CST).strftime("%Y-%m-%d %H:%M")
         prepared = {p.name for p in (self.data / "parquet" / systems.get(system).path).glob("*") if p.is_dir()}
-        return [{"id": c.case_id, "task": c.task, "asks": sorted(c.asks), "start": fmt(c.start), "end": fmt(c.end)[11:],
-                 "faults": len(c.faults), "instruction": c.instruction, "sessions": counts.get(c.case_id, 0),
-                 "ready": c.day in prepared} for c in self.cases(system)]
+        cases = [{"id": c.case_id, "task": c.task, "asks": sorted(c.asks), "start": fmt(c.start), "end": fmt(c.end)[11:],
+                  "faults": len(c.faults), "instruction": c.instruction, "sessions": counts.get(c.case_id, 0),
+                  "ready": c.day in prepared} for c in self.cases(system)]
+        return cases + [{"id": q["id"], "task": q["kind"], "asks": [], "start": "", "end": "", "faults": 1 if q.get("truth") else 0,
+                         "instruction": q["text"], "sessions": counts.get(q["id"], 0), "ready": True}
+                        for q in self.questions(system)]
 
     def start(self, system: str, case_id: str, backend: str) -> dict:
         if backend not in ("claude_code", "api", "codex"):
             raise ValueError(f"unknown backend {backend!r}")
         case = self.case(system, case_id)
-        if case is None:
+        question = self.question(system, case_id) if case is None else None
+        if case is None and question is None:
             raise ValueError(f"no case {case_id} in {system}")
+        text = case.instruction if case else question["text"]
         s = cfg.load()
         model = (s["codex_model"] or "Codex default") if backend == "codex" else (
             s["model"] if backend == "api" or s["claude_code_use_provider"] else s["claude_code_model"])
@@ -87,8 +102,8 @@ class App:
                                  base_url=s["base_url"] if backend == "api" or (backend == "claude_code" and s["claude_code_use_provider"]) else "",
                                  language=s["language"])
         session_id = meta["id"]
-        self.store.append(session_id, {"kind": "question", "text": case.instruction,
-                                       "window": [case.start, case.end], "asks": sorted(case.asks)})
+        self.store.append(session_id, {"kind": "question", "text": text, **(
+            {"window": [case.start, case.end], "asks": sorted(case.asks)} if case else {"question_kind": question["kind"]})})
 
         def finish(status: str):
             self.store.update(session_id, status=status, finished=time.time(), score=self.score(session_id))
@@ -97,9 +112,11 @@ class App:
         def record(answers):  # the answer restated in the scorer's format, read back by answer()
             write_predictions(self.runs / meta["run"] / "predictions.jsonl", {case_id: answers})
 
-        task = case_task(case_id, system, meta["run"])
-        prompt = instructions(case.instruction, s["language"])
-        run = Run(backend, task, prompt, lambda e: self.store.append(session_id, e), finish, record, question=case.instruction)
+        # A question's tools run on a case of the same system (the case only names the system: the agent picks every
+        # time range), and its answer may name any number of incidents.
+        task = case_task(case_id, system, meta["run"]) if case else case_task(question["tools_case"], system, meta["run"]) | {"open": True}
+        prompt = instructions(text, s["language"])
+        run = Run(backend, task, prompt, lambda e: self.store.append(session_id, e), finish, record, question=text)
         return self._enqueue(session_id, run)
 
     def _enqueue(self, session_id: str, run: Run) -> dict:
@@ -145,10 +162,21 @@ class App:
         case = self.case(meta["system"], meta["case"])
         predictions = self.runs / meta["run"] / "predictions.jsonl"
         answers = load_predictions(predictions).get(meta["case"], []) if predictions.exists() else []
-        if case is None:
-            return None
-        result = score_case(case, answers)
         fmt = lambda ts: datetime.fromtimestamp(ts, CST).strftime("%Y-%m-%d %H:%M:%S")
+        if case is None:
+            question = self.question(meta["system"], meta["case"])
+            if question is None:
+                return None
+            if not question.get("truth"):  # a control: nothing was wrong, so the right answer names no incident
+                return {"score": 0.0 if answers else 1.0, "solved": not answers, "asks": [], "truth": [],
+                        "answers": [a.__dict__ for a in answers], "fields": []}
+            case = self.case(meta["system"], question["truth"])
+            if case is None:
+                return None
+            # The answer may name several incidents: the one closest to the fault is graded, the others are listed.
+            result = max((score_case(case, [a]) for a in answers), key=lambda r: r.score, default=score_case(case, []))
+        else:
+            result = score_case(case, answers)
         return {"score": result.score, "solved": result.solved, "asks": sorted(case.asks),
                 "truth": [{"time": fmt(f.time), "component": f.component, "reason": f.reason} for f in case.faults],
                 "answers": [a.__dict__ for a in answers],
