@@ -59,7 +59,8 @@ INVESTIGATION = {
              lambda a, w: ["baro", w, *(["--component", a["component"]] if a.get("component") else []),
                            *(["--top", str(a["top"])] if a.get("top") else [])]),
     "exclusive": ("Rises in exclusive time per component (a span's duration minus the spans it calls), from the traces. "
-                  "Components without spans are not in it.", {}, [], lambda a, w: ["exclusive", w]),
+                  "A component without spans shows only as `network in`, from the calls that name it, and that "
+                  "includes its own processing.", {}, [], lambda a, w: ["exclusive", w]),
     "traces": ("MicroRank ranking of traced components: the operations that slow or failed traces have in common. A "
                "component without spans can never appear in it.", {}, [], lambda a, w: ["traces", w]),
     "onset": ("When a component's series started to deviate (its metrics for rises, its RED traffic for rises and "
