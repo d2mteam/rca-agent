@@ -6,7 +6,8 @@
 The collector writes traces.jsonl, metrics.jsonl and logs.jsonl (and their rotated backups). This module turns them
 into <out>/telemetry/<YYYY_MM_DD>/{metric,trace,log}/*.csv (UTC+8 days):
 - trace/trace_span.csv: one span per row; duration in ms; kind is the OTLP span kind (3 client, 4 producer);
-  call_target names the database or cache a client span calls when that callee records no span;
+  call_target names the component a client span calls: the database or cache it reaches (db.system), else the
+  peer its attributes name (peer.service, server.address, net.peer.name), so a callee that records no span is known;
 - metric/metric_container.csv: timestamp, cmdb_id, kpi_name, value. Gauges and non-monotonic sums as is;
   monotonic cumulative sums become per-second rates between consecutive points; histograms give a mean;
 - metric/metric_app.csv: requests at the entry per minute, from the entry service's server spans (requests,
@@ -122,6 +123,17 @@ def otlp_lines(directory: Path, signal: str):
                     yield doc
 
 
+def callee(a: dict, service: str, spec: "Spec") -> str | None:
+    """The component a client span calls, as its own attributes name it (OpenTelemetry's peer.service,
+    server.address or the older net.peer.name, without a port). Tracing tools draw such a callee as a node even when
+    it leaves no span itself; the core tools read it only for a call with no child span on another component."""
+    name = a.get("peer.service") or a.get("server.address") or a.get("net.peer.name")
+    if not name:
+        return None
+    name = str(name).rsplit(":", 1)[0] if str(name).count(":") == 1 else str(name)
+    return None if name == service or name in spec.outside or name in spec.plane else name
+
+
 def convert_traces(src: Path, w: Writers, run: Run):
     spec = run.spec
     app = defaultdict(lambda: [0, 0, 0.0])  # minute -> requests, successes, total ms
@@ -140,7 +152,8 @@ def convert_traces(src: Path, w: Writers, run: Run):
                     if service in spec.plane or run.addressed_to_plane(s.get("name", ""), a):
                         run.dropped["spans"] += 1
                         continue
-                    target = spec.db_target.get(a.get("db.system.name") or a.get("db.system")) if kind == 3 else None
+                    target = (spec.db_target.get(a.get("db.system.name") or a.get("db.system")) or callee(a, service, spec)
+                              if kind == 3 else None)
                     w.row(ts, "trace/trace_span.csv", header,
                           [start // 1_000_000, service, s["spanId"], s["traceId"], s.get("parentSpanId") or "",
                            f"{ms:.3f}", kind, status, s.get("name", ""), target or ""])

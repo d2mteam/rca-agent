@@ -59,3 +59,18 @@ def test_containers_tsv_maps_ids_and_names(tmp_path):
     assert run.service_of_container("boutique-frontend-1") == "frontend"
     assert run.service_of_container(f"/var/lib/docker/containers/{ID}/{ID}-json.log") == "frontend"
     assert run.service_of_container("other") is None
+
+
+def test_a_client_span_names_the_service_it_calls_even_one_without_spans(tmp_path):
+    src, out = tmp_path / "otlp", tmp_path / "out"
+    src.mkdir()
+    t = 1_795_643_700 * 10**9
+    span = lambda sid, kind, peer: {"traceId": "t1", "spanId": sid, "name": "x", "kind": kind,
+                                    "startTimeUnixNano": str(t), "endTimeUnixNano": str(t + 5_000_000),
+                                    "attributes": [{"key": "net.peer.name", "value": _s(peer)}] if peer else []}
+    _write(src, "traces", {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": _s("checkoutservice")}]},
+        "scopeSpans": [{"spans": [span("a", 3, "paymentservice"), span("b", 3, "otel-collector:4317"), span("c", 2, None)]}]}]})
+    otlp.convert(SPECS["Boutique"], src, out)
+    day = next((out / "telemetry").iterdir())
+    rows = {r.split(",")[2]: r.split(",")[-1] for r in (day / "trace/trace_span.csv").read_text().splitlines()[1:]}
+    assert rows == {"a": "paymentservice", "b": "", "c": ""}  # the collector runs beside the system

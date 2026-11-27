@@ -136,8 +136,8 @@ def calls(store: Store, window: Window) -> None:
     ref_start, ref_end, ref_name = _reference(con, window)
     scale = (window.end - window.start) / (ref_end - ref_start)
     print(f"Normal level: {ref_name}. A call is a span whose child span is on another component, or a span")
-    print("naming the component it calls when that one leaves no span (a database); its duration is the caller's")
-    print("span. Counts are scaled to the window length.\n")
+    print("naming the component it calls when that one leaves no span (a database, a service without traces); its")
+    print("duration is the caller's span. Counts are scaled to the window length.\n")
     print(f"{'caller':9} -> {'callee':9} {'calls':>8} {'normal':>8}  {'mean ms':>9} {'normal':>9}")
     for caller, callee, now, normal, d_now, d_normal in con.execute(
         """WITH s AS (SELECT trace_id, span_id, parent_id, cmdb_id, call_target, duration, ts >= ? AS win FROM trace
@@ -146,7 +146,10 @@ def calls(store: Store, window: Window) -> None:
                           FROM s p JOIN s c ON c.trace_id = p.trace_id AND c.parent_id = p.span_id AND c.span_id <> c.parent_id
                           WHERE c.cmdb_id <> p.cmdb_id
                           UNION ALL
-                          SELECT cmdb_id, call_target, duration, win FROM s WHERE call_target IS NOT NULL)
+                          SELECT x.cmdb_id, x.call_target, x.duration, x.win FROM s x
+                          WHERE x.call_target IS NOT NULL AND NOT EXISTS (
+                              SELECT 1 FROM s c WHERE c.trace_id = x.trace_id AND c.parent_id = x.span_id
+                              AND c.span_id <> c.parent_id AND c.cmdb_id <> x.cmdb_id))
            SELECT caller, callee, count(*) FILTER (WHERE win), count(*) FILTER (WHERE NOT win) * ?,
                   avg(duration) FILTER (WHERE win), avg(duration) FILTER (WHERE NOT win)
            FROM pairs GROUP BY ALL ORDER BY 1, 2""",
