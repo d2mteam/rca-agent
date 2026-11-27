@@ -354,6 +354,35 @@ function verdict(score) {
     : { tone: "red", label: "SAI" };
 }
 
+// A live episode is judged on the system: the fault gone and the service back to its level before the fault.
+function liveVerdict(score) {
+  return score >= 1 ? { tone: "green", label: "ĐÃ SỬA" } : { tone: "red", label: "CHƯA SỬA" };
+}
+
+function LiveResult({ a }) {
+  const ms = (v) => (v == null ? "–" : `${Math.round(v * 1000)} ms`);
+  const pct = (v) => (v == null ? "–" : `${Math.round(v * 100)}%`);
+  const mark = (ok) => (ok ? <span className="ok">✓</span> : <span className="err">✗</span>);
+  const v = liveVerdict(a.score);
+  return (
+    <div>
+      <div className="score-row"><span className={`tag tag-${v.tone}`}>{v.label}</span></div>
+      <table className="table table-compact">
+        <tbody>
+          <tr><td>Lỗi đã bơm</td><td className="mono">{a.fault.fault} · {a.fault.component} · {a.fault.reason}</td></tr>
+          <tr><td>Lỗi đã hết</td><td>{mark(a.fault_cleared)}</td></tr>
+          <tr><td>Hệ đã hồi phục</td><td>{mark(a.recovered)}</td></tr>
+          <tr><td>Request thành công, trước lỗi → sau khi sửa</td><td className="mono">{pct(a.before.success)} → {pct(a.after.success)}</td></tr>
+          <tr><td>Thời gian phản hồi p95, trước lỗi → sau khi sửa</td><td className="mono">{ms(a.before.p95)} → {ms(a.after.p95)}</td></tr>
+        </tbody>
+      </table>
+      <div className="section-title">Lệnh agent đã chạy</div>
+      {(a.commands || []).length ? a.commands.map((c, i) => <div key={i} className="mono small">{c}</div>)
+        : <div className="muted">Agent không chạy lệnh nào.</div>}
+    </div>
+  );
+}
+
 function Answer({ id, status }) {
   const [a, setA] = useState(null);
   const [err, setErr] = useState("");
@@ -364,6 +393,7 @@ function Answer({ id, status }) {
   if (status === "running" || status === "queued") return <div className="muted">Đáp án chỉ hiện khi agent đã chạy xong.</div>;
   if (err) return <div className="alert alert-error">{err}</div>;
   if (!a) return <div className="muted">Đang tải…</div>;
+  if (a.kind === "live") return <LiveResult a={a} />;
   const v = verdict(a.score);
   return (
     <div>
@@ -451,9 +481,15 @@ export default function SessionPage({ id, onChange }) {
           <h1>{meta.case}</h1>
           <span className={`tag tag-${st.tone}`}>{meta.status === "running" && <span className="spinner small" />} {st.label}</span>
           {meta.kind !== "profile" && meta.score != null && (
-            <a className={`tag tag-${verdict(meta.score).tone}`} onClick={() => setTab("answer")} title="Xem đối chiếu với đáp án">
-              {verdict(meta.score).label} · {Math.round(meta.score * 100)}%
-            </a>
+            meta.kind === "live" ? (
+              <a className={`tag tag-${liveVerdict(meta.score).tone}`} onClick={() => setTab("answer")} title="Xem kết quả lượt thử">
+                {liveVerdict(meta.score).label}
+              </a>
+            ) : (
+              <a className={`tag tag-${verdict(meta.score).tone}`} onClick={() => setTab("answer")} title="Xem đối chiếu với đáp án">
+                {verdict(meta.score).label} · {Math.round(meta.score * 100)}%
+              </a>
+            )
           )}
           <span className="muted">{meta.imported ? "phiên đã lưu" : meta.backend === "api" ? "Claude API" : meta.backend === "codex" ? "Codex" : "Claude Code"} · {meta.model || "?"}</span>
           <span className="spacer" />

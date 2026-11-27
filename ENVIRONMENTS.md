@@ -37,7 +37,7 @@ của container. Collector và load generator chạy bên cạnh hệ, không th
 Cần có docker và plugin compose (người dùng phải thuộc nhóm `docker`), [uv](SETUP.md) và python3.
 
 ```bash
-envs/env.sh boutique setup     # kiểm tra máy, kéo ảnh (khoảng 3 GB), build ảnh nhỏ rca-tc để bơm lỗi mạng
+envs/env.sh boutique setup     # kiểm tra máy, kéo ảnh (khoảng 3 GB)
 envs/env.sh boutique up        # chạy thử: http://localhost:8090
 envs/env.sh boutique down
 ```
@@ -83,6 +83,35 @@ uv run python -m rca --system Boutique inspect --start "YYYY-MM-DD HH:MM" --end 
 ```
 
 Thời gian trong kho, trong câu hỏi và trong công cụ đều theo UTC+8.
+
+## Lượt thử trực tiếp: agent kiểm tra và sửa hệ đang chạy
+
+Ở chế độ này, agent không trả lời câu hỏi về dữ liệu đã ghi mà làm việc trên hệ đang chạy. Một lỗi được bơm rồi giữ
+nguyên; agent nhận cảnh báo, tự kiểm tra, rồi sửa.
+
+```bash
+envs/env.sh boutique up                                 # hệ phải đang chạy, và không có phiên session nào
+uv run python -m rca.ops.episode boutique --seed 0      # bơm lỗi đầu tiên theo seed 0, giữ nó, rồi giao cho agent
+```
+
+- **Cảnh báo** agent nhận: "Users report problems with the Boutique system." Không có giờ, thành phần hay nguyên
+  nhân.
+- **Agent có một shell thật:** Claude Code chỉ với công cụ Bash, trong một thư mục làm việc mới. Agent tự thao tác
+  trên hệ đang chạy như một kỹ sư (`docker`, `curl`...). Không có các công cụ phân tích của rca, không có agent phản
+  biện. Hook [rca/ops/guard.py](rca/ops/guard.py) từ chối lệnh đụng tới file của chính bài thử (repo này, bộ bơm lỗi,
+  danh sách lỗi, nhãn). Hook chỉ chặn đường tắt và sơ suất, vì agent điều khiển được docker; mọi lệnh agent chạy được
+  lưu cùng phiên.
+
+- **Chấm trên chính hệ**, không theo nhãn:
+  - lỗi còn trên container không: còn dừng, còn bị pause, còn rule netem, còn giới hạn CPU;
+  - request từ bên ngoài đã trở lại mức trước lỗi chưa: tỉ lệ thành công lệch không quá 2 điểm, p95 không quá 1,5
+    lần;
+  - agent đã thay đổi những gì, trên dịch vụ nào.
+- Phiên hiện trong "Lịch sử phiên" của giao diện. Kết quả nằm ở tab "Đáp án" và trong `runs/<run>/episode.json`;
+  nhãn ghi vào `../rca-runs/<hệ>/episodes.jsonl`. Cuối lượt, mọi lỗi được gỡ (`inject.py --off`), dù agent đã làm gì.
+- Tùy chọn: `--index` (lỗi thứ mấy theo seed), `--wait` (số phút từ lúc bơm tới lúc báo, mặc định 3), `--budget`
+  (số phút cho agent, mặc định 30), `--requests` (số request đo mức trước lỗi và sau khi sửa, mặc định 30). Lượt thử
+  hiện chỉ chạy với Claude Code: backend Codex và Claude API chưa có shell cho chế độ này.
 
 ## Lỗi đã gặp
 

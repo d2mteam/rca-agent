@@ -1,6 +1,8 @@
 """Inject faults into a docker compose system on a schedule, from outside the system, and log the ground truth.
 
     python3 -I envs/inject.py --project P --faults F --labels L [--seed N] [--cases N] [timing options]
+    python3 -I envs/inject.py --project P --faults F --labels L --hold [--seed N] [--index I]
+                                                               turn one fault on now and leave it on (a live episode)
     python3 -I envs/inject.py --project P --faults F --labels L --off      undo every fault on every container
 
 P is the compose project, F a JSON list of {"component": <compose service>, "fault": <kind>}, L the labels file.
@@ -12,8 +14,9 @@ A fault is done to the service's container through docker, so nothing inside the
   loss    tc netem loss 30%                network packet loss
   cpu     docker update --cpus 0.1         CPU limit   (lifted to every CPU of the host after)
 
-tc runs in a throwaway container (image rca-tc) sharing the target's network namespace, so the target needs no
-capability of its own. Each case is a window (30 min by default, on a boundary of its length, UTC+8) preceded by
+tc runs in a throwaway container sharing the target's network namespace, so the target needs no capability of its
+own. Its image (HELPER, a plain name) is on docker only while tc runs: it is loaded from a tarball kept next to the
+labels file (built the first time) and removed right after, so the machine does not show a fault-injection tool. Each case is a window (30 min by default, on a boundary of its length, UTC+8) preceded by
 fault-free minutes (60 by default, so the tools' reference hour is clean), one fault at a random minute inside it.
 Every change is appended to L with its epoch time; the schedule ends when the last window has closed, plus two
 minutes for the collector to write it out.
@@ -29,10 +32,13 @@ from pathlib import Path
 
 CST = timezone(timedelta(hours=8))
 FLUSH = 120  # seconds after the last window closes
-TC_IMAGE = "rca-tc"
+HELPER = "toolbox"
+HELPER_BUILD = "FROM alpine:3.20\nRUN apk add --no-cache iproute2-tc\n"
+HELPER_STORE: Path | None = None  # the tarball the image is kept in between uses; set from --labels
 REASONS = {"stop": "service down", "pause": "service unresponsive", "delay": "network latency",
            "loss": "network packet loss", "cpu": "CPU limit"}
 NETEM = {"delay": ["delay", "300ms", "50ms"], "loss": ["loss", "30%"]}
+CPU_LIMIT = 0.1  # cores left to a service under the cpu fault
 
 
 def docker(*args: str, check: bool = True) -> str:
@@ -51,7 +57,19 @@ def container(project: str, service: str) -> str:
 
 
 def tc(cid: str, *args: str, check: bool = True) -> None:
-    docker("run", "--rm", "--net", f"container:{cid}", "--cap-add", "NET_ADMIN", TC_IMAGE, "tc", *args, check=check)
+    """Run tc in the target's network namespace; the helper image exists only for the length of the call."""
+    if subprocess.run(["docker", "image", "inspect", HELPER], capture_output=True).returncode:
+        if HELPER_STORE and HELPER_STORE.exists():
+            docker("load", "-q", "-i", str(HELPER_STORE))
+        else:
+            subprocess.run(["docker", "build", "-q", "-t", HELPER, "-"], input=HELPER_BUILD, text=True,
+                           capture_output=True, check=True)
+            if HELPER_STORE:
+                docker("save", "-o", str(HELPER_STORE), HELPER)
+    try:
+        docker("run", "--rm", "--net", f"container:{cid}", "--cap-add", "NET_ADMIN", HELPER, "tc", *args, check=check)
+    finally:
+        docker("rmi", "-f", HELPER, check=False)
 
 
 def turn_on(cid: str, fault: str) -> None:
@@ -62,7 +80,7 @@ def turn_on(cid: str, fault: str) -> None:
     elif fault in NETEM:
         tc(cid, "qdisc", "add", "dev", "eth0", "root", "netem", *NETEM[fault])
     elif fault == "cpu":
-        docker("update", "--cpus", "0.1", cid)
+        docker("update", "--cpus", str(CPU_LIMIT), cid)
     else:
         raise ValueError(f"unknown fault {fault!r}; choose from {', '.join(REASONS)}")
 
@@ -135,6 +153,19 @@ def run(project: str, faults: list[dict], labels: Path, seed: int, cases: int | 
     log(labels, event="done")
 
 
+def hold(project: str, faults: list[dict], labels: Path, seed: int, index: int) -> None:
+    """Turn one fault on now and leave it on: the fault at `index` of the seed's shuffled order. The label carries
+    hold: true, and for a CPU limit the limit set, so a grader can tell whether it is still there."""
+    rng = random.Random(seed)
+    faults = faults[:]
+    rng.shuffle(faults)
+    f = faults[index % len(faults)]
+    cid = container(project, f["component"])
+    turn_on(cid, f["fault"])
+    log(labels, event="on", fault=f["fault"], component=f["component"], reason=REASONS[f["fault"]], ts=time.time(),
+        hold=True, seed=seed, index=index, project=project, **({"cpus": CPU_LIMIT} if f["fault"] == "cpu" else {}))
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--project", required=True, help="the compose project")
@@ -147,7 +178,12 @@ def main() -> None:
     p.add_argument("--spacing", type=int, default=90, help="minutes between window starts")
     p.add_argument("--minutes", type=int, default=8, help="minutes each fault stays on")
     p.add_argument("--off", action="store_true", help="undo every fault and exit")
+    p.add_argument("--hold", action="store_true", help="turn one fault on now, leave it on, and exit")
+    p.add_argument("--index", type=int, default=0, help="with --hold: which fault of the seed's shuffled order")
     a = p.parse_args()
+    global HELPER_STORE
+    HELPER_STORE = a.labels.parent / f"{HELPER}.tar"
+    a.labels.parent.mkdir(parents=True, exist_ok=True)
     if a.off:
         undo_all(a.project)
         log(a.labels, event="off", fault="all", component="all", ts=time.time(), note="every fault undone by hand")
@@ -156,6 +192,9 @@ def main() -> None:
     unknown = [f for f in faults if f.get("fault") not in REASONS]
     if unknown:
         raise SystemExit(f"unknown faults in {a.faults}: {unknown}")
+    if a.hold:
+        hold(a.project, faults, a.labels, a.seed, a.index)
+        return
     run(a.project, faults, a.labels, a.seed, a.cases, a.warmup, a.window, a.spacing, a.minutes)
 
 

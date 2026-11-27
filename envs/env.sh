@@ -2,7 +2,7 @@
 # Run a system from envs/ (Online Boutique, Sock Shop) with scheduled faults and turn the result into rca cases.
 # See ENVIRONMENTS.md for the whole procedure.
 #
-#   envs/env.sh NAME setup                 check the machine, pull the images, build the tc helper image
+#   envs/env.sh NAME setup                 check the machine, pull the images
 #   envs/env.sh NAME up | down             start or stop the system by hand (no faults)
 #   envs/env.sh NAME session [SEED] [N]    in the background: start the system, inject N faults (default all), stop it
 #   envs/env.sh NAME status                what is running, the schedule so far, disk use
@@ -56,10 +56,6 @@ cmd_setup() {
   command -v uv >/dev/null || die "uv is not installed (see SETUP.md)"
   mkdir -p "$TELEMETRY"
   python3 -I -c "import json,sys; f=json.load(open(sys.argv[1])); print(f'  faults: {len(f)} in faults.json')" "$ENVS/$NAME/faults.json"
-  if ! docker image inspect rca-tc >/dev/null 2>&1; then
-    say "building the tc helper image (rca-tc)"
-    printf 'FROM alpine:3.20\nRUN apk add --no-cache iproute2-tc\n' | docker build -q -t rca-tc - >/dev/null
-  fi
   say "pulling the images of $SYSTEM"
   compose pull --quiet
   echo "  RAM free: $(free -h | awk '/^Mem/{print $7}') ($SYSTEM needs about $RAM)"

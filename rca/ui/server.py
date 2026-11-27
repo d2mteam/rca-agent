@@ -159,6 +159,8 @@ class App:
         meta = self.store.meta(session_id)
         if not meta or meta.get("kind") == "profile":  # sessions of the removed profile writer
             return None
+        if meta.get("kind") == "live":  # a live episode (rca.ops.episode) is judged on the system, not on a label
+            return {"kind": "live", "score": meta.get("score"), **(meta.get("episode") or {})} if meta.get("episode") else None
         case = self.case(meta["system"], meta["case"])
         predictions = self.runs / meta["run"] / "predictions.jsonl"
         answers = load_predictions(predictions).get(meta["case"], []) if predictions.exists() else []

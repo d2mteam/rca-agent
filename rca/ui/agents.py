@@ -192,6 +192,8 @@ class Run(threading.Thread):
         """The claude command line and environment for this run; the messages go in on stdin."""
         model = (settings["model"] if settings["claude_code_use_provider"] and settings["model"].strip()
                  else settings["claude_code_model"])
+        if self.task["mode"] == "live":
+            return self._live_command(settings, model)
         server = {"type": "stdio", "command": sys.executable, "args": ["-m", "rca.ui.mcp_tools"],
                   "env": {"RCA_UI_TASK": json.dumps(self.task), "PYTHONPATH": str(ROOT)}}
         command = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -209,6 +211,22 @@ class Run(threading.Thread):
         }
         return command, env
 
+    def _live_command(self, settings: dict, model: str) -> tuple[list[str], dict]:
+        """A live episode (rca.ops.episode): the agent gets a real shell (Bash, nothing else) in the episode's working
+        directory and acts on the running system as an engineer would. A PreToolUse hook (rca.ops.guard) refuses the
+        commands that reach for the test's own files."""
+        hook = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": f"{sys.executable} -I {ROOT / 'rca' / 'ops' / 'guard.py'}"}]}]}}
+        command = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                   "--model", model, "--permission-mode", "dontAsk", "--setting-sources", "", "--no-session-persistence",
+                   "--tools", "Bash", "--allowedTools", "Bash", "--strict-mcp-config", "--settings", json.dumps(hook)]
+        if settings.get("claude_code_effort", "").strip():
+            command += ["--effort", settings["claude_code_effort"].strip()]
+        own = {k: v for k, v in os.environ.items()
+               if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "CLAUDE_AGENT_SDK")) and k not in ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT")}
+        guarded = os.pathsep.join(str(p) for p in (ROOT, *self.task.get("guard", [])))
+        return command, own | cfg.claude_env(settings) | {"RCA_GUARD_PATHS": guarded}
+
     def _send(self, text: str | None) -> None:
         """Send the next user message, or close stdin so the CLI ends after its current turn."""
         stdin = self.process.stdin
@@ -225,7 +243,7 @@ class Run(threading.Thread):
         command, env = self.command(cfg.load())
         self.emit({"kind": "prompt", "text": self.prompt})
         began = time.time()
-        self.process = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.process = subprocess.Popen(command, cwd=self.task.get("workdir") or ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True, bufsize=1)
         self._send(self.prompt)
         started, stage, texts, done = {}, "investigate", [], None

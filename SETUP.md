@@ -82,7 +82,7 @@ Ba hệ đi qua cùng các bước, chỉ khác script:
 ### 4.2 Online Boutique
 
 ```bash
-envs/env.sh boutique setup          # kéo ảnh (khoảng 3 GB), build ảnh nhỏ rca-tc để bơm lỗi mạng
+envs/env.sh boutique setup          # kéo ảnh (khoảng 3 GB)
 envs/env.sh boutique up             # chạy thử: http://localhost:8090
 envs/env.sh boutique down
 envs/env.sh boutique session 0 4    # 4 lỗi theo seed 0, khoảng 6–6,5 giờ
@@ -108,7 +108,7 @@ envs/env.sh boutique cases          # -> data/openrca/Boutique và kho Parquet
 ### 4.3 Sock Shop
 
 ```bash
-envs/env.sh sockshop setup          # kéo ảnh (khoảng 2,5 GB), build ảnh rca-tc nếu chưa có
+envs/env.sh sockshop setup          # kéo ảnh (khoảng 2,5 GB)
 envs/env.sh sockshop up             # chạy thử: http://localhost:8091
 envs/env.sh sockshop down
 INJECT_ARGS="--warmup 20 --window 20 --spacing 25 --minutes 5" envs/env.sh sockshop session 7 2
