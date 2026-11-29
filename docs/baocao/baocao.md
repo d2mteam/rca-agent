@@ -6,13 +6,13 @@ Hà Nội, Việt Nam
 
 ## TÓM TẮT
 
-Khi một hệ thống gồm nhiều dịch vụ gặp sự cố, người vận hành cần xác định thành phần gây lỗi, thời điểm lỗi bắt đầu và lý do lỗi từ một khối lượng rất lớn dữ liệu giám sát gồm metric, trace và log. Trong một sự cố, nhiều thành phần đồng thời có biểu hiện bất thường, nhưng chỉ một hoặc một vài thành phần là nguyên nhân gốc; các biểu hiện còn lại là hệ quả lan truyền hoặc nhiễu đã tồn tại từ trước. Ngoài ra, thành phần gây lỗi có thể không tự ghi trace. Các mô hình ngôn ngữ lớn (LLM) hiện nay có đủ kiến thức để suy luận về sự cố, nhưng không thể đọc toàn bộ dữ liệu và dễ chọn biểu hiện bất thường nổi bật nhất làm kết luận.
+Khi một hệ thống microservice gặp sự cố, người vận hành cần xác định thành phần gây lỗi, thời điểm lỗi bắt đầu và nguyên nhân từ một khối lượng lớn metric, trace và log. Việc này khó vì dữ liệu chứa nhiều nhiễu, triệu chứng lan truyền ra xa thành phần gây lỗi, và chính thành phần đó có thể không ghi trace.
 
-Nhóm xây dựng một trợ lý điều tra sự cố, trong đó một agent dùng LLM tự điều tra theo phương pháp chẩn đoán sự cố của kỹ sư SRE, dựa trên kết quả của một bộ công cụ phân tích thống kê. Trợ lý còn có chế độ sửa trực tiếp, trong đó agent thao tác để khắc phục lỗi trên hệ thống đang chạy. Thiết kế dựa trên ba quyết định chính. Thứ nhất, các công cụ chỉ tính toán, đề xuất và kiểm tra, không đưa ra kết luận: BARO đề xuất các chuỗi metric cần kiểm tra, `onset` kiểm tra thời điểm bắt đầu bất thường, còn exclusive time phân biệt thành phần tự xử lý chậm với thành phần chỉ chậm do chờ phản hồi. Thứ hai, với thành phần không ghi span, trợ lý quan sát thành phần đó qua tên của nó được ghi trên span của thành phần gọi tới nó, và qua lưu lượng tính từ log của chính thành phần đó. Thứ ba, agent không bị ràng buộc vào một chuỗi bước cố định; khi được bật, một agent thứ hai chạy trong phiên riêng sẽ kiểm tra lại kết luận dựa trên chính dữ liệu.
+Nhóm xây dựng một trợ lý điều tra sự cố gồm hai phần. Bộ công cụ phân tích tính toán và tóm tắt dữ liệu, so sánh với trạng thái bình thường của hệ thống nhưng không kết luận nguyên nhân. Agent dùng mô hình ngôn ngữ lớn tự điều tra theo phương pháp chẩn đoán sự cố của kỹ sư SRE; khi được bật, một agent phản biện kiểm tra lại kết luận dựa trên dữ liệu. Kết quả điều tra được dùng làm đầu vào cho chế độ khắc phục trên hệ thống đang chạy.
 
-Trên hệ thống Bank của bộ dữ liệu OpenRCA, phần lớn câu trả lời sai thuộc ba trường hợp: lỗi ở thành phần không có trace, nhầm lẫn giữa hai loại lỗi có triệu chứng gần nhau, và sai thời điểm. Trong một phép đo không dùng LLM, exclusive time xếp thành phần gây lỗi lên đầu nhiều hơn hẳn so với MicroRank theo bài báo gốc. Agent phản biện sửa được một số kết luận sai, chủ yếu ở các dịch vụ không có trace, nhưng cũng có lúc làm một câu trả lời đúng trở thành sai. Trên hệ thống Market, chưa được dùng trong quá trình lựa chọn thiết kế, agent mắc lại một số kiểu sai đã gặp trên Bank. Ba giới hạn còn lại là: thành phần không có trace nằm ở đầu đường đi của yêu cầu vẫn khó quan sát; agent vẫn khó phân biệt các loại lỗi có triệu chứng gần nhau, như trễ mạng với mất gói tin; và trên hệ thống mới, agent vẫn có lúc chọn biểu hiện bất thường nổi bật nhất làm kết luận.
+Trợ lý xử lý được khối lượng dữ liệu vượt xa ngữ cảnh của mô hình, truy được nguyên nhân qua triệu chứng lan truyền và giảm phụ thuộc vào tín hiệu nổi bật nhất. Các loại lỗi có triệu chứng gần nhau và các thành phần không có trace ở đầu hoặc ở giữa đường đi của yêu cầu vẫn khó nhận diện.
 
-**Từ khóa:** phân tích nguyên nhân gốc, microservice, AIOps, mô hình ngôn ngữ lớn, OpenRCA
+**Từ khóa:** RCA, microservice, LLM, agent, AIOps
 
 ---
 
@@ -38,10 +38,10 @@ Do đó, khi sự cố xảy ra, nhiều thành phần đồng thời có dấu 
 
 Đề tài sử dụng hai nguồn dữ liệu:
 
-- **Bộ dữ liệu OpenRCA** [1], công bố tại hội nghị ICLR 2025, gồm các câu hỏi về những sự cố đã được ghi lại trên ba hệ thống Telecom, Bank và Market. Mỗi câu hỏi đi kèm metric, trace và log của khoảng thời gian xảy ra sự cố, cùng một đáp án. Nhóm sử dụng chủ yếu dữ liệu của hệ thống Bank.
-- **Ba hệ thống mã nguồn mở theo kiến trúc microservice do nhóm tự vận hành:** Online Boutique [20], Sock Shop [26] và OpenTelemetry Demo [21]. Nhóm chủ động tạo lỗi trên các hệ thống này trong khi chúng đang hoạt động.
+- **Bộ dữ liệu OpenRCA**, công bố tại hội nghị ICLR 2025, gồm các câu hỏi về những sự cố đã được ghi lại trên ba hệ thống Telecom, Bank và Market. Mỗi câu hỏi đi kèm metric, trace và log của khoảng thời gian xảy ra sự cố, cùng một đáp án. Nhóm sử dụng chủ yếu dữ liệu của hệ thống Bank.
+- **Ba hệ thống mã nguồn mở theo kiến trúc microservice do nhóm tự vận hành:** Online Boutique, Sock Shop và OpenTelemetry Demo. Nhóm chủ động tạo lỗi trên các hệ thống này trong khi chúng đang hoạt động.
 
-Dữ liệu của OpenRCA đã được ghi lại từ trước, nên agent chỉ đọc được dữ liệu, không thể kiểm tra giả thuyết trên hệ thống thật và không thể thao tác để khắc phục lỗi. Các hệ thống tự vận hành là môi trường thật để agent làm việc: agent điều tra sự cố trên hệ thống đang chạy hoặc trực tiếp sửa lỗi, còn nhóm biết chính xác lỗi nào đã được tạo, tại thành phần nào và vào thời điểm nào.
+Dữ liệu của OpenRCA đã được ghi lại từ trước, nên agent chỉ đọc được dữ liệu, không thể kiểm tra giả thuyết trên hệ thống thật và không thể thao tác để khắc phục lỗi. Các hệ thống tự vận hành là môi trường thật để agent làm việc: agent điều tra sự cố trên hệ thống đang chạy hoặc khắc phục lỗi, còn nhóm biết chính xác lỗi nào đã được tạo, tại thành phần nào và vào thời điểm nào.
 
 ## 1.3 Khó khăn hiện tại
 
@@ -49,7 +49,7 @@ Các LLM hiện nay có đủ kiến thức để suy luận về một sự c�
 
 ### 1.3.1 Dữ liệu có khối lượng lớn và chứa nhiều nhiễu
 
-Khối lượng dữ liệu giám sát vượt xa giới hạn ngữ cảnh của mô hình, và ngay cả khi hệ thống hoạt động bình thường, dữ liệu vẫn chứa nhiều biến động bất thường. Riêng phần trace của một câu hỏi trên Bank, ứng với khoảng 14:30–15:00 ngày 4/3/2021, đã có 589.067 span. Khi biểu diễn dưới dạng văn bản, lượng dữ liệu này ước tính tương đương 26,7 triệu token, gấp khoảng 27 lần cửa sổ ngữ cảnh 1 triệu token của Claude Sonnet 5 và Sonnet 5.5, hai mô hình mà nhóm dùng cho agent điều tra. Việc lọc dữ liệu theo mức độ bất thường cũng không giải quyết được vấn đề. Khi chấm điểm bằng BARO [11], một phương pháp thống kê được giới thiệu ở chương 2, mỗi khoảng thời gian không có lỗi của Bank vẫn có từ 130 đến 330 chuỗi metric đạt điểm từ 3 trở lên, tức đạt ngưỡng được coi là đáng chú ý (mục 3.3.2). Vì vậy, dữ liệu cần được tóm tắt bằng công cụ, và việc lựa chọn phần dữ liệu cần phân tích phải được thực hiện trong quá trình điều tra, dựa trên những gì đã quan sát được.
+Khối lượng dữ liệu giám sát vượt xa giới hạn ngữ cảnh của mô hình, và ngay cả khi hệ thống hoạt động bình thường, dữ liệu vẫn chứa nhiều biến động bất thường. Riêng phần trace của một câu hỏi trên Bank, ứng với khoảng 14:30–15:00 ngày 4/3/2021, đã có 589.067 span. Khi biểu diễn dưới dạng văn bản, lượng dữ liệu này ước tính tương đương 26,7 triệu token, gấp khoảng 27 lần cửa sổ ngữ cảnh 1 triệu token của Claude Sonnet 5 và Sonnet 5.5, hai mô hình mà nhóm dùng cho agent điều tra. Việc lọc dữ liệu theo mức độ bất thường cũng không giải quyết được vấn đề. Khi chấm điểm bằng BARO, một phương pháp thống kê được giới thiệu ở chương 2, mỗi khoảng thời gian không có lỗi của Bank vẫn có từ 130 đến 330 chuỗi metric đạt điểm từ 3 trở lên, tức đạt ngưỡng được coi là đáng chú ý (mục 3.3.2). Vì vậy, dữ liệu cần được tóm tắt bằng công cụ, và việc lựa chọn phần dữ liệu cần phân tích phải được thực hiện trong quá trình điều tra, dựa trên những gì đã quan sát được.
 
 ### 1.3.2 Triệu chứng lan truyền và thành phần không có trace
 
@@ -68,7 +68,7 @@ Tóm lại, việc xác định nguyên nhân gốc vẫn khó vì dữ liệu c
 - Xây dựng một bộ công cụ phân tích để tính toán và tóm tắt dữ liệu thay cho LLM, có khả năng quan sát cả các thành phần không ghi span. Các công cụ so sánh dữ liệu với trạng thái bình thường của hệ thống nhưng không kết luận nguyên nhân, và áp dụng được cho mọi hệ thống có dữ liệu cùng định dạng.
 - Dùng phương pháp chẩn đoán sự cố của kỹ sư SRE làm hướng dẫn để agent tự điều tra, không dùng chương trình để ràng buộc thứ tự gọi công cụ.
 - Bổ sung một bước phản biện tùy chọn trong chế độ điều tra: một agent thứ hai, chạy trong phiên riêng, kiểm tra lại kết luận dựa trên chính dữ liệu trước khi agent điều tra đưa ra câu trả lời cuối cùng.
-- Cho agent làm việc trực tiếp trên các hệ thống thử nghiệm đang chạy: điều tra các lỗi do nhóm tạo ra, và trong chế độ sửa trực tiếp, thao tác để khắc phục lỗi. Độ chính xác của agent được đánh giá chủ yếu trên bộ dữ liệu OpenRCA.
+- Cho agent làm việc trực tiếp trên các hệ thống thử nghiệm đang chạy: điều tra các lỗi do nhóm tạo ra, rồi dựa trên kết quả điều tra để thao tác loại bỏ nguyên nhân. Độ chính xác của agent được đánh giá chủ yếu trên bộ dữ liệu OpenRCA.
 
 ---
 
@@ -80,10 +80,10 @@ Trong thực tế, quá trình xử lý sự cố thường gồm năm bước: 
 
 ## 2.2 Điều tra thủ công
 
-Khi một chỉ số vượt ngưỡng, hệ thống giám sát gửi cảnh báo; Prometheus [4] và Grafana [5] thường được dùng để giám sát metric, còn ELK [6] hoặc Loki [7] được dùng cho log. Sau đó, kỹ sư trực theo dõi các biểu đồ giám sát, đọc log và trace để tìm ra nguyên nhân. Sách Site Reliability Engineering của Google [8] mô tả quá trình này như một vòng lặp gồm các bước *Triage* (đánh giá mức độ nghiêm trọng của sự cố), *Examine* (xem xét dữ liệu), *Diagnose* (đưa ra giả thuyết), *Test* (kiểm tra giả thuyết) và *Treat* (khắc phục). Hai phương pháp thường dùng ở bước Examine là:
+Khi một chỉ số vượt ngưỡng, hệ thống giám sát gửi cảnh báo; Prometheus và Grafana thường được dùng để giám sát metric, còn ELK hoặc Loki được dùng cho log. Sau đó, kỹ sư trực theo dõi các biểu đồ giám sát, đọc log và trace để tìm ra nguyên nhân. Sách Site Reliability Engineering của Google mô tả quá trình này như một vòng lặp gồm các bước *Triage* (đánh giá mức độ nghiêm trọng của sự cố), *Examine* (xem xét dữ liệu), *Diagnose* (đưa ra giả thuyết), *Test* (kiểm tra giả thuyết) và *Treat* (khắc phục). Hai phương pháp thường dùng ở bước Examine là:
 
-- **RED** [9]: với mỗi dịch vụ trên đường đi của yêu cầu, xem xét lưu lượng yêu cầu (Rate), số lỗi (Errors) và thời gian xử lý (Duration).
-- **USE** [10]: với mỗi tài nguyên (CPU, bộ nhớ, đĩa, mạng) của mỗi thành phần, xem xét mức sử dụng (Utilisation), mức bão hòa (Saturation) và lỗi (Errors).
+- **RED**: với mỗi dịch vụ trên đường đi của yêu cầu, xem xét lưu lượng yêu cầu (Rate), số lỗi (Errors) và thời gian xử lý (Duration).
+- **USE**: với mỗi tài nguyên (CPU, bộ nhớ, đĩa, mạng) của mỗi thành phần, xem xét mức sử dụng (Utilisation), mức bão hòa (Saturation) và lỗi (Errors).
 
 Cách làm này kiểm tra giả thuyết trước khi kết luận, nhưng phụ thuộc nhiều vào kinh nghiệm của kỹ sư trực, và kỹ sư không thể tự xem xét toàn bộ khối lượng dữ liệu rất lớn.
 
@@ -91,17 +91,17 @@ Cách làm này kiểm tra giả thuyết trước khi kết luận, nhưng ph�
 
 Nhóm phương pháp này tự động xếp hạng các thành phần hoặc các chỉ số theo khả năng là nguyên nhân, không dùng LLM, và thường được phân loại theo nguồn dữ liệu.
 
-**Trên metric.** Cách đơn giản nhất là z-score: đo độ lệch của mỗi giá trị so với trung bình của một giai đoạn tham chiếu, tính theo số lần độ lệch chuẩn. BARO [11] dùng BOCPD [12], một thuật toán phát hiện điểm thay đổi trực tuyến theo phương pháp Bayes, để tìm thời điểm hệ thống chuyển trạng thái trên các chuỗi thời gian phản hồi và tỉ lệ lỗi. Sau đó, BARO chấm điểm mỗi chuỗi metric bằng |x − trung vị| / IQR, trong đó trung vị và IQR (khoảng tứ phân vị, tức hiệu giữa phân vị 75 và phân vị 25) được tính trên giai đoạn trước thời điểm đó, rồi xếp hạng các chuỗi theo điểm cao nhất.
+**Trên metric.** Cách đơn giản nhất là z-score: đo độ lệch của mỗi giá trị so với trung bình của một giai đoạn tham chiếu, tính theo số lần độ lệch chuẩn. BARO dùng BOCPD, một thuật toán phát hiện điểm thay đổi trực tuyến theo phương pháp Bayes, để tìm thời điểm hệ thống chuyển trạng thái trên các chuỗi thời gian phản hồi và tỉ lệ lỗi. Sau đó, BARO chấm điểm mỗi giá trị $x$ của một chuỗi metric bằng $|x - \tilde{x}| / \mathrm{IQR}$, trong đó $\tilde{x}$ là trung vị và IQR là khoảng tứ phân vị (hiệu giữa phân vị 75 và phân vị 25) của giai đoạn trước thời điểm đó, rồi xếp hạng các chuỗi theo điểm cao nhất.
 
-**Trên trace.** TraceRCA [13] đánh dấu các trace bất thường, rồi tìm thành phần xuất hiện nhiều trong trace bất thường nhưng ít trong trace bình thường. MicroRank [14] chạy thuật toán PageRank cá nhân hóa trên đồ thị nối các thao tác với nhau theo quan hệ gọi và với các trace chứa chúng, riêng cho nhóm trace bất thường và nhóm trace bình thường, rồi kết hợp hai kết quả bằng một công thức phân tích phổ để xếp hạng. Các phương pháp phân tích đường găng như CRISP [15] tính phần thời gian mà mỗi span thực sự dùng để tự xử lý, gọi là exclusive time, để một dịch vụ chỉ đang chờ dịch vụ phía sau không bị tính là chậm.
+**Trên trace.** TraceRCA đánh dấu các trace bất thường, rồi tìm thành phần xuất hiện nhiều trong trace bất thường nhưng ít trong trace bình thường. MicroRank chạy thuật toán PageRank cá nhân hóa trên đồ thị nối các thao tác với nhau theo quan hệ gọi và với các trace chứa chúng, riêng cho nhóm trace bất thường và nhóm trace bình thường, rồi kết hợp hai kết quả bằng một công thức phân tích phổ để xếp hạng. Các phương pháp phân tích đường găng như CRISP tính phần thời gian mà mỗi span thực sự dùng để tự xử lý, gọi là exclusive time, để một dịch vụ chỉ đang chờ dịch vụ phía sau không bị tính là chậm.
 
-**Kết hợp nhiều nguồn.** TORAI [22] dùng dữ liệu giám sát từ nhiều nguồn và không cần đồ thị gọi, nên có thể tìm nguyên nhân ở cả những dịch vụ không có trace, vốn không xuất hiện trong đồ thị gọi được dựng từ trace.
+**Kết hợp nhiều nguồn.** TORAI dùng dữ liệu giám sát từ nhiều nguồn và không cần đồ thị gọi, nên có thể tìm nguyên nhân ở cả những dịch vụ không có trace, vốn không xuất hiện trong đồ thị gọi được dựng từ trace.
 
-Các phương pháp này thường được đánh giá trên các bộ dữ liệu đánh giá như RCAEval [16], trong đó thời điểm tạo lỗi được cung cấp sẵn. Chúng chạy nhanh trên toàn bộ dữ liệu và cho kết quả có thể tái lập.
+Các phương pháp này thường được đánh giá trên các bộ dữ liệu đánh giá như RCAEval, trong đó thời điểm tạo lỗi được cung cấp sẵn. Chúng chạy nhanh trên toàn bộ dữ liệu và cho kết quả có thể tái lập.
 
 ## 2.4 Các phương pháp dùng mô hình ngôn ngữ lớn
 
-Gần đây, nhiều tổ chức bắt đầu dùng LLM để hỗ trợ xác định nguyên nhân gốc. Một số công ty lớn đã công bố hệ thống nội bộ theo hướng này, ví dụ RCACopilot của Microsoft [2] và hệ thống hỗ trợ điều tra sự cố của Meta [3]. Về phía nghiên cứu, OpenRCA [1] thử nghiệm cả cách cung cấp trực tiếp dữ liệu đã lọc cho LLM lẫn cách để một agent dùng LLM tự viết chương trình truy vấn dữ liệu. Cách tổ chức agent phổ biến là vòng lặp ReAct [17], trong đó mô hình luân phiên giữa suy luận và gọi công cụ. Các nền tảng đánh giá mới hơn như AIOpsLab [18] và SREGym [19] chạy agent trên hệ thống thật, cho phép agent chạy lệnh để kiểm tra và khắc phục lỗi, rồi đánh giá việc khắc phục dựa trên việc hệ thống có hồi phục hay không. Các nghiên cứu năm 2026 xem xét cả quá trình điều tra chứ không chỉ đáp án cuối cùng: Kim và cộng sự [24] phân loại các kiểu sai trong 1.675 lần chạy agent của năm mô hình trên OpenRCA, còn OpenRCA 2.0 [25] bổ sung cho mỗi câu hỏi thông tin về đường lan truyền từ nguyên nhân tới triệu chứng, để chấm điểm cả chuỗi lập luận của agent.
+Gần đây, nhiều tổ chức bắt đầu dùng LLM để hỗ trợ xác định nguyên nhân gốc. Một số công ty lớn đã công bố hệ thống nội bộ theo hướng này, ví dụ RCACopilot của Microsoft và hệ thống hỗ trợ điều tra sự cố của Meta. Về phía nghiên cứu, OpenRCA thử nghiệm cả cách cung cấp trực tiếp dữ liệu đã lọc cho LLM lẫn cách để một agent dùng LLM tự viết chương trình truy vấn dữ liệu. Cách tổ chức agent phổ biến là vòng lặp ReAct, trong đó mô hình luân phiên giữa suy luận và gọi công cụ. Các nền tảng đánh giá mới hơn như AIOpsLab và SREGym chạy agent trên hệ thống thật, cho phép agent chạy lệnh để kiểm tra và khắc phục lỗi, rồi đánh giá việc khắc phục dựa trên việc hệ thống có hồi phục hay không. Các nghiên cứu năm 2026 xem xét cả quá trình điều tra chứ không chỉ đáp án cuối cùng: Kim và cộng sự phân loại các kiểu sai trong 1.675 lần chạy agent của năm mô hình trên OpenRCA, còn OpenRCA 2.0 bổ sung cho mỗi câu hỏi thông tin về đường lan truyền từ nguyên nhân tới triệu chứng, để chấm điểm cả chuỗi lập luận của agent.
 
 LLM có khả năng suy luận và giải thích bằng ngôn ngữ tự nhiên, đồng thời có sẵn kiến thức chung về hệ thống phần mềm. Tuy nhiên, LLM không thể nạp toàn bộ dữ liệu giám sát vào ngữ cảnh, và khó tự so sánh hoặc thống kê chính xác trên dữ liệu chủ yếu gồm số liệu và mã định danh.
 
@@ -109,9 +109,9 @@ LLM có khả năng suy luận và giải thích bằng ngôn ngữ tự nhiên,
 
 Các cách tiếp cận trên còn để lại bốn khoảng trống. Bảng 2.1 tóm tắt hướng xử lý của nhóm cho từng khoảng trống.
 
-**Giả định đã biết thời điểm lỗi.** Nhiều phương pháp thống kê được đánh giá khi thời điểm tạo lỗi đã được cung cấp sẵn: trong thí nghiệm của bài báo BARO, dữ liệu được cắt sẵn quanh thời điểm tạo lỗi, còn trong RCAEval [16], thời điểm này được truyền vào từ bên ngoài. Trong thực tế, cũng như trong OpenRCA, thời điểm lỗi là một trong các thông tin cần xác định. Khi chưa biết trước thời điểm lỗi, điểm thay đổi mà BOCPD tìm được trên các chuỗi thời gian phản hồi và tỉ lệ lỗi thường không trùng với thời điểm lỗi (mục 3.3.2).
+**Giả định đã biết thời điểm lỗi.** Nhiều phương pháp thống kê được đánh giá khi thời điểm tạo lỗi đã được cung cấp sẵn: trong thí nghiệm của bài báo BARO, dữ liệu được cắt sẵn quanh thời điểm tạo lỗi, còn trong RCAEval, thời điểm này được truyền vào từ bên ngoài. Trong thực tế, cũng như trong OpenRCA, thời điểm lỗi là một trong các thông tin cần xác định. Khi chưa biết trước thời điểm lỗi, điểm thay đổi mà BOCPD tìm được trên các chuỗi thời gian phản hồi và tỉ lệ lỗi thường không trùng với thời điểm lỗi (mục 3.3.2).
 
-**Phụ thuộc vào dữ liệu trace.** Các phương pháp xếp hạng theo thao tác trong trace, như TraceRCA và MicroRank, chỉ xếp hạng được các thành phần có span; thành phần không tự ghi span chỉ xuất hiện gián tiếp, trong span của thành phần gọi tới nó. Thời lượng span của thành phần gọi lại bao gồm cả thời gian chờ thành phần được gọi, nên triệu chứng lan ngược theo đường gọi tới mọi thành phần phía trước. Các phương pháp phân tích đường găng như CRISP tách được phần thời gian tự xử lý, nhưng cũng cần thành phần được gọi có ghi span. TORAI không cần đồ thị gọi nhưng phải phân cụm các thành phần; trên Bank, 14 máy là quá ít để phân cụm ổn định (mục 3.3.2).
+**Phụ thuộc vào dữ liệu trace.** Các phương pháp xếp hạng theo thao tác trong trace, như TraceRCA và MicroRank, chỉ xếp hạng được các thành phần có span; thành phần không tự ghi span chỉ xuất hiện gián tiếp, trong span của thành phần gọi tới nó. Thời lượng span của thành phần gọi lại bao gồm cả thời gian chờ thành phần được gọi, nên triệu chứng lan ngược theo đường gọi tới mọi thành phần phía trước. Các phương pháp phân tích đường găng như CRISP tách được phần thời gian tự xử lý, nhưng cũng cần thành phần được gọi có ghi span. TORAI không cần đồ thị gọi nhưng phải phân cụm các thành phần; trên Bank, 14 máy là quá ít để phân cụm ổn định.
 
 **Bảng xếp hạng chưa phải là kết luận.** Kết quả của các phương pháp thống kê là một bảng xếp hạng các biến động bất thường; bảng này thường không cho biết vì sao lỗi xảy ra và diễn biến nào dẫn tới triệu chứng. Trong khi đó, khi được cung cấp công cụ, agent dùng LLM thường chọn ngay kết quả đứng đầu bảng xếp hạng làm kết luận, kể cả khi kết quả đó sai (mục 1.3.3). Việc ràng buộc agent theo một chuỗi bước cố định cũng không giải quyết được vấn đề, vì các bước cố định thường bỏ sót bằng chứng có tính quyết định (mục 3.4.1).
 
@@ -130,7 +130,7 @@ Các cách tiếp cận trên còn để lại bốn khoảng trống. Bảng 2.
 
 # CHƯƠNG 3: PHƯƠNG PHÁP CỦA NHÓM
 
-Chương này trình bày trợ lý điều tra sự cố mà nhóm xây dựng để giải quyết các khoảng trống nêu ở mục 2.5. Mục 3.1 nêu đầu vào, đầu ra của trợ lý và cách các lớp của trợ lý phối hợp với nhau. Mục 3.2 mô tả dữ liệu mà các công cụ sử dụng. Mục 3.3 trình bày bộ công cụ và các quyết định xử lý dữ liệu; mỗi quyết định gồm vấn đề, cơ chế, ví dụ và giới hạn. Mục 3.4 trình bày agent điều tra, agent phản biện, chế độ sửa trực tiếp, cách lựa chọn mô hình và cách giảm chi phí token. Mục 3.5 minh họa cách các công cụ phối hợp trong một phiên điều tra. Mục 3.6 đối chiếu yêu cầu với thiết kế.
+Chương này trình bày trợ lý điều tra sự cố mà nhóm xây dựng để giải quyết các khoảng trống nêu ở mục 2.5. Mục 3.1 nêu đầu vào, đầu ra của trợ lý và cách các lớp của trợ lý phối hợp với nhau. Mục 3.2 mô tả dữ liệu mà các công cụ sử dụng. Mục 3.3 trình bày bộ công cụ; mỗi công cụ được mô tả theo mục đích, cách hoạt động, ưu điểm, ví dụ và nhược điểm. Mục 3.4 trình bày agent điều tra, agent phản biện, việc khắc phục sự cố dựa trên kết quả điều tra, cách lựa chọn mô hình và cách giảm chi phí token. Mục 3.5 minh họa cách các công cụ phối hợp trong một phiên điều tra.
 
 Các ví dụ trong chương được lấy từ cùng một sự cố do nhóm tạo ra trên hệ thống Online Boutique đang chạy, sau đây gọi là sự cố minh họa: từ 04:16 đến 04:24 ngày 27/11/2026, mạng tới `paymentservice` bị mất gói tin. Vì `paymentservice` không ghi span, sự cố này cho thấy cả những gì các công cụ quan sát được lẫn những gì chúng không quan sát được ở một thành phần không có trace.
 
@@ -140,14 +140,14 @@ Các số liệu trên hệ thống Bank dùng các tập câu hỏi sau: toàn 
 
 ### 3.1.1 Đầu vào, đầu ra và phạm vi
 
-Người sử dụng trợ lý là người vận hành (kỹ sư trực). Trợ lý đọc dữ liệu giám sát mà hệ thống cần vận hành gửi về bộ thu thập OpenTelemetry [23], và dùng một LLM bên ngoài để suy luận. Trợ lý có hai chế độ làm việc, ứng với hai ca sử dụng UC1 và UC2 trong Hình 3.1; ca sử dụng UC3 là việc đưa một hệ thống mới vào sử dụng.
+Người sử dụng trợ lý là người vận hành (kỹ sư trực). Trợ lý đọc dữ liệu giám sát mà hệ thống cần vận hành gửi về bộ thu thập OpenTelemetry, và dùng một LLM bên ngoài để suy luận. Trợ lý có hai chế độ làm việc, ứng với hai ca sử dụng UC1 và UC2 trong Hình 3.1; ca sử dụng UC3 là việc đưa một hệ thống mới vào sử dụng.
 
 ```mermaid
 flowchart LR
   NV["Người vận hành"]
   subgraph TL["Trợ lý điều tra sự cố"]
     UC1(["UC1 Điều tra một sự cố"])
-    UC2(["UC2 Sửa trực tiếp một sự cố đang diễn ra"])
+    UC2(["UC2 Khắc phục một sự cố đang diễn ra"])
     UC3(["UC3 Đưa một hệ thống mới vào sử dụng"])
   end
   HT["Hệ thống cần vận hành"]
@@ -158,6 +158,7 @@ flowchart LR
   UC1 --- LLM
   UC2 --- LLM
   UC2 --- HT
+  UC2 -.->|"«include»"| UC1
   UC3 --- HT
 ```
 
@@ -165,12 +166,12 @@ flowchart LR
 
 **Bảng 3.1.** Đầu vào và đầu ra của hai chế độ
 
-| | Chế độ điều tra (UC1) | Chế độ sửa trực tiếp (UC2) |
+| | Chế độ điều tra (UC1) | Chế độ khắc phục (UC2) |
 |---|---|---|
-| Đầu vào | Một câu hỏi, cảnh báo, phản ánh của người dùng hoặc yêu cầu viết báo cáo sau sự cố; có thể kèm hoặc không kèm khoảng thời gian | Một cảnh báo về sự cố đang diễn ra, kèm sự cho phép của người vận hành để agent thao tác trên hệ thống |
+| Đầu vào | Một câu hỏi, cảnh báo, phản ánh của người dùng hoặc yêu cầu viết báo cáo sau sự cố; có thể kèm hoặc không kèm khoảng thời gian | Kết quả của chế độ điều tra về một sự cố đang diễn ra, gồm các nguyên nhân có thể kèm mức độ tin cậy, cùng sự cho phép của người vận hành để agent thao tác trên hệ thống |
 | Đối tượng làm việc của agent | Dữ liệu giám sát đã chuẩn hóa (mục 3.2), thông qua bộ công cụ (mục 3.3) | Hệ thống đang chạy, thông qua các lệnh Bash |
 | Phạm vi thao tác | Chỉ đọc dữ liệu, không thay đổi hệ thống | Kiểm tra và thay đổi hệ thống, ví dụ khởi động lại một container |
-| Đầu ra | Nguyên nhân, cơ chế dẫn từ nguyên nhân tới triệu chứng, bằng chứng và những điểm chưa chắc chắn; hoặc kết luận không quan sát thấy sự cố trong dữ liệu đã xem xét | Nguyên nhân, các thao tác đã thực hiện và bằng chứng hồi phục; mọi lệnh đã chạy đều được ghi lại |
+| Đầu ra | Nguyên nhân, cơ chế dẫn từ nguyên nhân tới triệu chứng, bằng chứng và những điểm chưa chắc chắn; hoặc kết luận không quan sát thấy sự cố trong dữ liệu đã xem xét | Các thao tác đã thực hiện và bằng chứng hồi phục; khi nguyên nhân không được xác nhận, bằng chứng mới được gửi lại chế độ điều tra; mọi lệnh đã chạy đều được ghi lại |
 
 **Phạm vi.** Trợ lý chỉ quan sát được những gì hệ thống ghi lại: một thành phần không có metric, trace và log nào sẽ nằm ngoài phạm vi quan sát. Để đưa một hệ thống mới vào sử dụng (UC3), người vận hành khai báo hai thông tin trong cấu hình: dịch vụ tiếp nhận yêu cầu của người dùng và các thành phần chạy kèm nhưng không thuộc hệ thống. Khi cần, cấu hình còn khai báo thêm ba thông tin: cách đọc chỉ số ở cổng vào từ log truy cập, nếu dịch vụ tiếp nhận yêu cầu không ghi span; thành phần mà mỗi nhóm metric thuộc về; và thành phần ứng với mỗi hệ quản trị cơ sở dữ liệu. Nếu hệ thống gửi dữ liệu theo OTLP, giao thức truyền dữ liệu giám sát chuẩn của OpenTelemetry, dữ liệu được chuẩn hóa về các bảng chung (mục 3.2) và các công cụ chạy được mà không cần sửa đổi; nếu hệ thống không ghi trace, các công cụ dựa trên trace sẽ không có kết quả. Cách chuẩn hóa này đã được kiểm tra trên Online Boutique, Sock Shop và OpenTelemetry Demo; nguồn dữ liệu không theo OTLP cần một bộ chuyển đổi riêng.
 
@@ -179,32 +180,12 @@ flowchart LR
 Trợ lý gồm ba lớp, sắp xếp theo đường đi của dữ liệu (Hình 3.2).
 
 ```mermaid
-flowchart TB
-  SYS["Hệ thống cần vận hành<br/>metric · trace · log"]
-  U["Người vận hành"]
-  subgraph D["Lớp dữ liệu"]
-    C["Chuẩn hóa dữ liệu<br/>• đưa về các bảng dữ liệu chung<br/>• ghi tên thành phần được gọi cho thành phần không có trace"]
-  end
-  subgraph T["Lớp công cụ phân tích"]
-    T1["Nhóm đọc dữ liệu<br/>overview · red · calls · series · logs"]
-    T2["Nhóm phân tích<br/>baro · exclusive · traces · onset"]
-  end
-  subgraph A["Lớp agent"]
-    A1["Agent điều tra"]
-    A2["Agent phản biện<br/>(phiên riêng)"]
-  end
-  SYS --> C
-  C --> T1
-  C --> T2
-  T1 <--> A1
-  T2 <--> A1
-  T1 <--> A2
-  T2 <--> A2
-  A1 -->|"kết luận"| A2
-  A2 -->|"giữ nguyên / bác bỏ"| A1
-  U -->|"câu hỏi, cảnh báo"| A1
-  A1 -->|"nguyên nhân và bằng chứng"| U
-  A1 -.->|"chế độ sửa trực tiếp: lệnh Bash"| SYS
+flowchart LR
+  SYS["Hệ thống cần vận hành"] -->|"metric, trace, log"| D["Lớp dữ liệu"]
+  D --> T["Lớp công cụ phân tích"]
+  T <--> A["Lớp agent<br/>điều tra và phản biện"]
+  A <-->|"câu hỏi, kết luận"| U["Người vận hành"]
+  A -.->|"chế độ khắc phục"| SYS
 ```
 
 **Hình 3.2.** Kiến trúc tổng thể
@@ -215,7 +196,7 @@ flowchart TB
 
 Hai chế độ sử dụng các lớp này theo hai cách khác nhau:
 - **Chế độ điều tra** dùng cả ba lớp. Agent chỉ tiếp cận dữ liệu thông qua kết quả của công cụ. Khi bước phản biện được bật, kết luận được agent phản biện kiểm tra lại.
-- **Chế độ sửa trực tiếp** chỉ dùng lớp agent. Agent thao tác trực tiếp trên hệ thống đang chạy bằng các lệnh Bash, như đường nét đứt trong Hình 3.2; chế độ này chưa dùng bộ công cụ phân tích và không có bước phản biện (mục 3.4.3).
+- **Chế độ khắc phục** dùng kết quả của chế độ điều tra làm đầu vào. Agent thao tác trực tiếp trên hệ thống đang chạy bằng các lệnh Bash, như đường nét đứt trong Hình 3.2 (mục 3.4.3).
 
 Trong chế độ điều tra, một sự cố được xử lý qua năm bước; các bước 2 đến 5 được thể hiện trong Hình 3.3:
 
@@ -274,18 +255,18 @@ Do dữ liệu gốc khác nhau giữa các hệ thống, dữ liệu được b
 
 1. **Thời gian.** Mọi thời điểm được quy đổi về số giây tính từ mốc thời gian Unix, mọi thời lượng về mili giây, vì dữ liệu gốc dùng nhiều đơn vị khác nhau: nano giây, mili giây và giây. Các chỉ số theo phút được gán cho thời điểm đầu phút.
 2. **Tên thành phần.** Metric và log do Docker thu thập chỉ ghi tên hoặc mã container, nên được quy đổi về tên dịch vụ theo danh sách container của hệ thống. Ví dụ: `boutique-paymentservice-1` được quy đổi thành `paymentservice`.
-3. **Giá trị cộng dồn.** Một bộ đếm cộng dồn từ lúc container khởi động được chuyển thành tốc độ thay đổi: (giá trị sau − giá trị trước) / khoảng thời gian giữa hai lần đo. Nếu bộ đếm giảm, thường do container khởi động lại khiến bộ đếm bị đặt lại, điểm đo đó bị loại bỏ. Một metric dạng phân phối, tức metric ghi số lượng giá trị đo rơi vào từng khoảng, được chuyển thành hai chuỗi: giá trị trung bình và số lượng giá trị đo được giữa hai lần ghi liên tiếp.
+3. **Giá trị cộng dồn.** Một bộ đếm cộng dồn từ lúc container khởi động được chuyển thành tốc độ thay đổi, tức hiệu giữa hai lần đo liên tiếp chia cho khoảng thời gian giữa hai lần đo đó. Nếu bộ đếm giảm, thường do container khởi động lại khiến bộ đếm bị đặt lại, điểm đo đó bị loại bỏ. Một metric dạng phân phối, tức metric ghi số lượng giá trị đo rơi vào từng khoảng, được chuyển thành hai chuỗi: giá trị trung bình và số lượng giá trị đo được giữa hai lần ghi liên tiếp.
 4. **Lời gọi và thành phần được gọi.** Span loại `client` hoặc `producer` là một lời gọi sang thành phần khác. Với span `client`, tên thành phần được gọi được xác định như sau. Nếu cấu hình của hệ thống khai báo một thành phần cho hệ quản trị cơ sở dữ liệu ghi trên span (thuộc tính `db.system.name` hoặc `db.system`, ví dụ `redis`), tên được lấy theo khai báo đó; cách này giả định mỗi hệ quản trị ứng với đúng một thành phần. Nếu không có khai báo như vậy, tên được lấy từ thuộc tính `peer.service`, `server.address` hoặc `net.peer.name` của span, sau khi bỏ số cổng. Ở cách thứ hai, tên trùng với chính thành phần gọi hoặc với một thành phần được khai báo là không thuộc hệ thống bị bỏ qua; khi không có thuộc tính nào, trường `call_target` được để trống. Span `producer` hiện chưa được điền tên thành phần được gọi theo cách này. Nhờ trường này, một thành phần không ghi trace vẫn xuất hiện như một thành phần được gọi tới (mục 3.3.4). Ví dụ: span của `checkoutservice` ghi `net.peer.name = paymentservice`, nên `paymentservice` vẫn xuất hiện trong dữ liệu dù không ghi span nào.
 5. **Chỉ số ở cổng vào.** Với OpenRCA, bảng này được lấy trực tiếp từ các chỉ số nghiệp vụ có sẵn trong dữ liệu. Với các hệ thống tự vận hành, số yêu cầu, tỉ lệ thành công và thời gian phản hồi trung bình của mỗi phút được tính từ các span loại `server` của dịch vụ tiếp nhận yêu cầu. Nếu dịch vụ này không ghi span, ba chỉ số được tính từ log truy cập của nó.
 6. **Dữ liệu không thuộc hệ thống.** Dữ liệu của bộ thu thập, bộ tạo tải và thành phần dùng để tạo lỗi (nếu có) bị loại bỏ, để agent không biết lỗi nào đang được tạo.
 
 ## 3.3 Bộ công cụ và các quyết định xử lý dữ liệu
 
-Mục 3.3.1 giới thiệu chín công cụ và các nguyên tắc chung. Các mục tiếp theo trình bày bốn quyết định xử lý dữ liệu, mỗi quyết định ứng với một vấn đề khiến agent chọn nhầm tín hiệu: nhiễu và thời điểm lỗi (mục 3.3.2), triệu chứng lan sang các thành phần gọi (mục 3.3.3), thành phần không có trace (mục 3.3.4), và ngưỡng xác định yêu cầu bất thường của MicroRank (mục 3.3.5).
+Mục 3.3.1 giới thiệu chín công cụ và các nguyên tắc chung. Các mục tiếp theo trình bày các công cụ còn lại theo vấn đề mà chúng xử lý: nhiễu và thời điểm lỗi (mục 3.3.2), triệu chứng lan sang các thành phần gọi (mục 3.3.3), thành phần không có trace (mục 3.3.4), và xếp hạng theo các yêu cầu bất thường (mục 3.3.5).
 
 ### 3.3.1 Tổng quan bộ công cụ
 
-Quy trình điều tra của agent (mục 3.4.1) gồm sáu bước dựa trên sách SRE của Google [8]: Triage, RED, USE, Diagnose, Test và Conclude. Bảng 3.3 giới thiệu chín công cụ theo câu hỏi mà mỗi công cụ trả lời, bước của quy trình mà công cụ thường được dùng, và khoảng tham chiếu mà công cụ dùng để so sánh. Một công cụ vẫn có thể được dùng ở bước khác.
+Quy trình điều tra của agent (mục 3.4.1) gồm sáu bước dựa trên sách SRE của Google: Triage, RED, USE, Diagnose, Test và Conclude. Bảng 3.3 giới thiệu chín công cụ theo câu hỏi mà mỗi công cụ trả lời, bước của quy trình mà công cụ thường được dùng, và khoảng tham chiếu mà công cụ dùng để so sánh. Một công cụ vẫn có thể được dùng ở bước khác.
 
 **Bảng 3.3.** Các công cụ phân tích
 
@@ -299,11 +280,11 @@ Quy trình điều tra của agent (mục 3.4.1) gồm sáu bước dựa trên 
 | `baro` | Trên toàn hệ thống, chuỗi metric nào bất thường nhất | Diagnose | các phút trước điểm thay đổi |
 | `exclusive` | Thành phần nào tự xử lý chậm, thành phần nào chỉ chậm do chờ | Diagnose | một giờ ngay trước khoảng đang xét |
 | `traces` | Thành phần nào xuất hiện nhiều trong các yêu cầu bất thường | Diagnose | một giờ ngay trước khoảng đang xét |
-| `onset` | Thành phần bị nghi ngờ có bất thường trước các thành phần gọi tới nó không | Test | 15 giá trị ngay trước mỗi điểm |
+| `onset` | Thành phần bị nghi ngờ bắt đầu biến động từ lúc nào | Test | 15 giá trị ngay trước mỗi điểm |
 
 **Khoảng tham chiếu.** Trừ chế độ đếm dòng của `logs`, mỗi công cụ so sánh dữ liệu trong khoảng thời gian đang xét với một khoảng tham chiếu, được coi là trạng thái bình thường của hệ thống. Các công cụ đọc dữ liệu so sánh trực tiếp giá trị, số lượng hoặc giá trị trung bình; các công cụ phân tích dùng điểm lệch, phân vị hoặc mức lệch, như được nêu ở từng công cụ. Giả định này không phải lúc nào cũng đúng: nếu khoảng tham chiếu đã chứa sự cố hoặc tải thay đổi, các biến động được tính so với một trạng thái tham chiếu không còn bình thường.
 
-*Điểm lệch* của một giá trị x là (x − trung vị) / IQR, trong đó trung vị và IQR (khoảng tứ phân vị) được tính trên khoảng tham chiếu. Điểm từ 3 trở lên được coi là đáng chú ý. Khi IQR dương nhưng rất nhỏ, như ở một chuỗi gần như không đổi, chỉ một thay đổi nhỏ cũng cho điểm rất cao (mục 3.3.2). Để tránh chia cho 0, BARO thay IQR bằng 1 khi IQR bằng 0; còn `exclusive` đặt giá trị tối thiểu của IQR là 1 ms, bằng độ phân giải của thời lượng, nên mọi IQR nhỏ hơn 1 ms được tính là 1 ms.
+*Điểm lệch* của một giá trị $x$ là $(x - \tilde{x}) / \mathrm{IQR}$, trong đó $\tilde{x}$ là trung vị và IQR là khoảng tứ phân vị của khoảng tham chiếu. Điểm từ 3 trở lên được coi là đáng chú ý. Khi IQR dương nhưng rất nhỏ, như ở một chuỗi gần như không đổi, chỉ một thay đổi nhỏ cũng cho điểm rất cao (mục 3.3.2). Để tránh chia cho 0, BARO thay IQR bằng 1 khi IQR bằng 0; còn `exclusive` đặt giá trị tối thiểu của IQR là 1 ms, bằng độ phân giải của thời lượng, nên mọi IQR nhỏ hơn 1 ms được tính là 1 ms.
 
 Ngoài ra, mọi công cụ tuân theo ba nguyên tắc:
 - **Không công cụ nào kết luận nguyên nhân.** Các công cụ đọc dữ liệu trả về dữ liệu đã tổng hợp để agent tự diễn giải; các công cụ phân tích đánh dấu hoặc xếp hạng các biến động bất thường.
@@ -312,7 +293,7 @@ Ngoài ra, mọi công cụ tuân theo ba nguyên tắc:
 
 Hai công cụ đọc dữ liệu không gắn với một quyết định riêng:
 - **`overview`** trả lời câu hỏi đầu tiên của mọi cuộc điều tra: người dùng có bị ảnh hưởng không, và từ phút nào. Công cụ trả về ba phần: bảng chỉ số ở cổng vào theo từng phút (tỉ lệ thành công, thời gian phản hồi, số yêu cầu); danh sách các thành phần có metric hoặc log nhưng không có span (mục 3.3.4); và tóm tắt các chuỗi RED bất thường, gồm thành phần, chuỗi, khoảng phút bất thường và giá trị trước → sau. Phút đầu tiên mà chỉ số ở cổng vào cho thấy chất lượng phục vụ suy giảm, tức tỉ lệ thành công giảm hoặc thời gian phản hồi tăng, được dùng làm mốc thời gian sơ bộ của sự cố.
-- **`series`** trả về các giá trị đo theo thời gian của các metric của một thành phần, kèm giá trị trung bình và độ lệch chuẩn trong khoảng tham chiếu. Agent dùng công cụ này để xem xét từng tài nguyên theo phương pháp USE [10]. Với các metric container do Docker thu thập, mức sử dụng gồm các metric như `container.cpu.usage.total.rate` hoặc `container.memory.usage.total`; mức bão hòa là thời gian bị giới hạn CPU, `container.cpu.throttling_data.throttled_time.rate`; lỗi là số gói tin mạng bị loại bỏ, `container.network.io.usage.rx_dropped{interface=eth0}.rate`.
+- **`series`** trả về các giá trị đo theo thời gian của các metric của một thành phần, kèm giá trị trung bình và độ lệch chuẩn trong khoảng tham chiếu. Agent dùng công cụ này để xem xét từng tài nguyên theo phương pháp USE. Với các metric container do Docker thu thập, mức sử dụng gồm các metric như `container.cpu.usage.total.rate` hoặc `container.memory.usage.total`; mức bão hòa là thời gian bị giới hạn CPU, `container.cpu.throttling_data.throttled_time.rate`; lỗi là số gói tin mạng bị loại bỏ, `container.network.io.usage.rx_dropped{interface=eth0}.rate`.
 
 Các công cụ còn lại được trình bày cùng với quyết định mà chúng phục vụ, ở các mục 3.3.2 đến 3.3.5.
 
@@ -320,64 +301,51 @@ Các công cụ còn lại được trình bày cùng với quyết định mà 
 
 BARO được dùng để đề xuất các chuỗi cần kiểm tra, không dùng trực tiếp để kết luận nguyên nhân. Trong các khoảng thời gian bình thường của Bank, nhiều chuỗi vẫn đạt điểm lệch cao, nhất là các chuỗi gần như không đổi hoặc có đột biến ngắn. Vì vậy, agent phải đối chiếu các chuỗi được đề xuất với triệu chứng và với đường đi của yêu cầu. Khi đã nghi ngờ một thành phần, `onset` hỗ trợ kiểm tra thời điểm biến động trên các chuỗi liên quan; kết quả này cung cấp bằng chứng về thời gian, không tự chứng minh quan hệ nhân quả.
 
-**Cơ chế của `baro`.** Công cụ triển khai BARO [11] bằng gói phần mềm do nhóm tác giả công bố. BOCPD [12] tìm điểm thay đổi trên các chuỗi thời gian phản hồi và tỉ lệ lỗi của dịch vụ; sau đó, mỗi chuỗi metric được chấm điểm bằng điểm lệch lớn nhất sau điểm thay đổi, so với các phút trước đó. Công cụ trả về điểm thay đổi và 20 chuỗi có điểm cao nhất, kèm phút đầu tiên mà mỗi chuỗi đạt điểm 3. Khi không tìm thấy điểm thay đổi, công cụ ghi rõ điều đó và chấm điểm từ đầu khoảng thời gian.
+**Công cụ `baro`.** Mục đích của `baro` là đề xuất các chuỗi metric cần kiểm tra trên toàn hệ thống. Công cụ triển khai BARO bằng gói phần mềm do nhóm tác giả công bố, theo hai bước. Bước thứ nhất, BOCPD tìm điểm thay đổi $t_c$ trên các chuỗi thời gian phản hồi và tỉ lệ lỗi của dịch vụ. Bước thứ hai, mỗi chuỗi metric được chấm điểm bằng điểm lệch lớn nhất sau điểm thay đổi:
 
-**Vì sao không dùng BARO để kết luận.** Ngay cả khi hệ thống hoạt động bình thường, mỗi khoảng thời gian của Bank vẫn có từ 130 đến 330 chuỗi metric đạt điểm từ 3 trở lên. Nhiễu đến từ ba nguồn: các chuỗi gần như không đổi, nơi chỉ một thay đổi rất nhỏ cũng cho điểm rất cao (một chuỗi đổi từ 58,09 lên 58,13 triệu byte đạt 33.760 điểm); các đột biến ngắn, như một nhân CPU đạt 100% trong một phút; và các chuỗi tăng dần bình thường mà BARO không phân biệt được với lỗi rò rỉ bộ nhớ. Điểm thay đổi cũng thường không trùng với thời điểm lỗi, vì nhiều lỗi không làm thời gian phản hồi hay tỉ lệ lỗi thay đổi. Các cách chỉnh công thức tính điểm, bổ sung chuỗi về log và span, phân cụm các thành phần theo TORAI [22] (trên Bank chỉ có 14 máy, quá ít để phân cụm ổn định) hay lấy điểm thay đổi từ cảnh báo theo SLO đều không tách được lỗi khỏi nhiễu. Điều còn thiếu là ngữ cảnh để biết biến động nào là lỗi, và việc đối chiếu ngữ cảnh đó do agent thực hiện.
+$$s = \max_{t \ge t_c} \frac{x_t - \tilde{x}}{\mathrm{IQR}}$$
 
-**Cách nhóm dùng BARO.** Bộ công cụ và quy trình điều tra áp dụng bốn nguyên tắc:
-1. **Bảng xếp hạng là danh sách cần kiểm tra, không phải đáp án.** Agent dùng `baro` ở bước Diagnose để liệt kê các khả năng, không dùng thứ hạng làm bằng chứng.
-2. **Chỉ giữ những chuỗi phù hợp với triệu chứng và đường đi của yêu cầu.** Trong sự cố minh họa, đứng đầu bảng là các chuỗi đọc ghi đĩa của `adservice`, `productcatalogservice` và `redis-cart`, nhưng lời gọi tới các thành phần này không chậm đi, nên agent loại các chuỗi đó (bước Diagnose của Bảng 3.5).
-3. **Không lấy điểm thay đổi làm thời điểm sự cố.** Thời điểm sơ bộ được lấy từ chỉ số ở cổng vào (`overview`), rồi kiểm tra bằng `onset` trên thành phần bị nghi ngờ. Trong sự cố minh họa, điểm thay đổi là 04:21, còn triệu chứng bắt đầu từ 04:16.
-4. **Kiểm tra bổ sung những chuỗi mà BARO bỏ sót.** Gói phần mềm của BARO chỉ chấm điểm theo chiều tăng và bỏ qua các chuỗi không đổi trước điểm thay đổi, nên một chuỗi như số kết nối FIN-WAIT tăng từ 0 lên 59 không được chấm điểm. Agent kiểm tra các chuỗi như vậy bằng `onset` hoặc `series` trên thành phần bị nghi ngờ.
+trong đó $x_t$ là giá trị của chuỗi tại phút $t$, còn $\tilde{x}$ và IQR là trung vị và khoảng tứ phân vị của các giá trị trước $t_c$. Công cụ trả về điểm thay đổi và 20 chuỗi có điểm cao nhất, kèm phút đầu tiên mà mỗi chuỗi đạt điểm 3; khi không tìm thấy điểm thay đổi, công cụ ghi rõ điều đó và chấm điểm từ đầu khoảng thời gian. Agent dùng bảng xếp hạng này ở bước Diagnose như một danh sách cần kiểm tra: chỉ giữ những chuỗi phù hợp với triệu chứng và đường đi của yêu cầu, và kiểm tra thời điểm bằng `onset` thay vì lấy điểm thay đổi.
 
-**Cơ chế của `onset`.** Thời điểm lỗi được tìm trên các chuỗi của thành phần bị nghi ngờ, thay cho một điểm thay đổi chung cho toàn hệ thống. Cách làm này phù hợp với cách OpenRCA [1] xác định nhãn: nhãn là thời điểm tạo lỗi, và bộ dữ liệu chỉ giữ lại những câu hỏi mà thời điểm này trùng với điểm đầu tiên của một đoạn bất thường trên metric của thành phần gây lỗi. Lỗi lan truyền từ thành phần được gọi sang thành phần gọi, nên nếu X là nguyên nhân thì bất thường trên các chuỗi của X thường bắt đầu không muộn hơn bất thường tại các thành phần gọi tới X. Công cụ thực hiện bốn bước:
-1. Lấy mọi chuỗi theo phút của thành phần: metric, exclusive time, thời lượng span và lưu lượng RED.
-2. So sánh mỗi giá trị với tối đa 15 giá trị ngay trước nó (cần ít nhất 8 giá trị), rồi xếp giá trị đó vào một trong bốn mức: bình thường, `moderate` (lệch nhẹ), `warning` (lệch) và `critical` (lệch mạnh). Mức được tính bằng z-score với các ngưỡng 1,5, 2 và 3 độ lệch chuẩn; khi một giá trị chiếm ít nhất một nửa số giá trị dùng để so sánh, mức được tính bằng phân vị thay cho z-score. Nếu trước khoảng đang xét, chuỗi không giảm lần nào và có ít nhất một lần tăng, như một bộ đếm cộng dồn, công cụ xét mức tăng giữa hai giá trị liên tiếp thay cho giá trị gốc.
-3. Coi một đợt bất thường là ít nhất 2 giá trị liên tiếp từ mức `warning` trở lên, cùng được so với các giá trị đứng trước giá trị đầu tiên của đợt, rồi lùi điểm bắt đầu qua các giá trị liên tiếp từ mức `moderate` trở lên nằm ngay trước đợt đó, vì điểm phát hiện được thường nằm giữa sự cố chứ không nằm ở đầu.
-4. Thực hiện tương tự với thời lượng span của các thành phần gọi tới X, rồi đánh dấu những thành phần gọi bắt đầu bất thường sớm hơn X quá 60 giây.
+**Ưu điểm.** Công cụ quét được mọi chuỗi metric của toàn hệ thống trong một lần gọi, không cần biết trước thành phần nghi ngờ. Trung vị và IQR ít bị ảnh hưởng bởi vài giá trị đột biến trong giai đoạn trước điểm thay đổi. Các thay đổi đột ngột của tài nguyên, như CPU, bộ nhớ hoặc đĩa tăng vọt, thường được xếp ở đầu bảng.
 
-Kết quả gồm các chuỗi bất thường của thành phần, sắp xếp theo thời điểm bắt đầu bất thường, và các thành phần gọi kèm thời điểm bắt đầu bất thường của chúng. Công cụ đo thời điểm phát hiện được bất thường trên từng chuỗi, không phải thời điểm lỗi phát sinh, nên đây là phép kiểm tra tính tương thích về thời gian ở độ phân giải một phút, không phải bằng chứng nhân quả. Nếu không thành phần gọi nào bị đánh dấu, thứ tự thời gian phù hợp với giả thuyết X là nguyên nhân. Nếu có, đó là dấu hiệu cần kiểm tra thêm chứ không tự động bác bỏ giả thuyết, vì bất thường trên chuỗi của X có thể được phát hiện muộn hơn do khác đại lượng đo hoặc độ nhạy. Hai thành phần bất thường trong cùng một phút được coi là không xác định được thứ tự.
+**Ví dụ.** Trong sự cố minh họa, đứng đầu bảng là các chuỗi đọc ghi đĩa của `adservice`, `productcatalogservice` và `redis-cart`, nhưng lời gọi tới các thành phần này không chậm đi, nên agent loại các chuỗi đó (bước Diagnose của Bảng 3.5).
 
-**Lý do chỉ dùng `onset` để kiểm tra, không dùng để tìm kiếm.** Nhóm đã thử áp dụng cách tính của `onset` cho toàn bộ dữ liệu, trên cả tập phát triển và tập kiểm tra; các tỉ lệ dưới đây được tính theo từng lỗi:
-- **Tìm thời điểm,** khi đã biết đúng thành phần gây lỗi nhưng xét mọi chuỗi của thành phần đó: thời điểm tìm được lệch không quá 60 giây so với nhãn ở 20% số lỗi của tập phát triển và 25% số lỗi của tập kiểm tra. Kết quả cho thấy ngay cả khi biết đúng thành phần, việc xét mọi chuỗi của thành phần vẫn cho thời điểm sai ở phần lớn số lỗi.
-- **Tìm thành phần gây lỗi:** một lỗi được tính là tìm đúng nếu thành phần gây lỗi nằm trong n vị trí đầu của bảng xếp hạng, với n là số lỗi của câu hỏi. Theo tiêu chí này, cách tính của `onset` đạt 11% (tập phát triển) và 7% (tập kiểm tra), so với 48% và 36% của `exclusive` trong cùng lần đo. Nguyên nhân vẫn là các chuỗi gần như không đổi hoặc tăng dần luôn chiếm các vị trí đầu bảng.
-- **Khi chỉ xét đúng chuỗi ứng với loại lỗi trên đúng thành phần,** thời điểm tìm được chênh lệch 0–2 phút so với nhãn. Ở câu hỏi bank-114, chuỗi `processing` (mục 3.3.3) của `Tomcat02` lệch 2 phút, vượt quá dung sai 60 giây; các chuỗi thời gian xử lý và số luồng đang bận của máy này lệch 0 phút. Ở câu hỏi bank-018, chuỗi `network in` của `Tomcat01` lệch 0 phút.
+**Nhược điểm.**
+- **Nhiều nhiễu.** Ngay cả khi hệ thống hoạt động bình thường, mỗi khoảng thời gian của Bank vẫn có từ 130 đến 330 chuỗi metric đạt điểm từ 3 trở lên. Chuỗi gần như không đổi có IQR rất nhỏ, nên một thay đổi rất nhỏ cũng cho điểm rất cao: bộ nhớ JVM dùng ngoài heap của `IG02` chỉ tăng từ 58,09 MB lên 58,13 MB, chưa tới 0,1%, nhưng đạt 33.760 điểm.
+- **Chấm điểm theo một giá trị lớn nhất.** Một đột biến kéo dài một phút nhận điểm ngang một lỗi kéo dài nhiều phút; một nhân CPU đạt 100% trong một phút cũng đủ để chuỗi đó đứng đầu bảng.
+- **So mức giá trị, không so tốc độ thay đổi.** Công cụ không phân biệt được chuỗi tăng dần bình thường với một lỗi rò rỉ bộ nhớ.
+- **Mốc chung có thể sai.** Thành phần đã gặp lỗi nhưng chỉ số nghiệp vụ chưa thay đổi; trong khoảng thời gian có nhiều sự kiện và BOCPD chọn nhầm sự kiện khác; hoặc không tìm thấy điểm thay đổi nên mốc bị đặt ở đầu khoảng.
+- **Bỏ sót một số chuỗi.** Gói phần mềm chỉ chấm điểm theo chiều tăng và bỏ qua các chuỗi không đổi trước điểm thay đổi, nên một chuỗi như số kết nối FIN-WAIT tăng từ 0 lên 59 không được chấm điểm.
 
-**Ví dụ.** Trong sự cố minh họa, khi đã nghi ngờ `paymentservice`, `onset` cho thấy chuỗi `network in` của thành phần này bất thường từ 04:16, cùng phút với `checkoutservice`, nên thứ tự thời gian không mâu thuẫn với giả thuyết (bước Diagnose và Test của Bảng 3.5).
+**Công cụ `onset`.** Vì mốc chung của BARO có thể sai, khi đã nghi ngờ một thành phần, agent dùng `onset` để biết nhanh thành phần đó bắt đầu biến động từ lúc nào, dựa trên chính các chuỗi của nó. Agent đưa vào tên một thành phần. Với mỗi chuỗi theo phút của thành phần đó, gồm metric, exclusive time, thời lượng span và lưu lượng RED, công cụ tìm đợt lệch kéo dài ít nhất 2 phút so với 15 phút ngay trước, rồi lùi về lúc đợt lệch bắt đầu. Kết quả là các chuỗi bị lệch, sắp theo thời điểm bắt đầu, kèm thời điểm bắt đầu lệch của các thành phần gọi tới thành phần đó để agent đối chiếu.
 
-**Giới hạn.** Bảng xếp hạng của `baro` vẫn chứa nhiều nhiễu, nên đề xuất của công cụ chỉ hữu ích khi agent đối chiếu với triệu chứng. `onset` chỉ kiểm tra được thứ tự thời gian ở độ phân giải một phút, và chỉ trên một thành phần đã bị nghi ngờ.
+**Ưu điểm.** Công cụ chạy nhanh vì chỉ xét một thành phần, và khi xét đúng thành phần, thời điểm tìm được sát với thời điểm lỗi.
+
+**Ví dụ.** Trong sự cố minh họa, điểm thay đổi của BARO là 04:21, muộn hơn lúc triệu chứng bắt đầu. Khi đã nghi ngờ `paymentservice`, `onset` cho thấy chuỗi `network in` của thành phần này bất thường từ 04:16, cùng phút với `checkoutservice` (bước Test của Bảng 3.5).
+
+**Nhược điểm.** `onset` chỉ dùng được khi đã có thành phần nghi ngờ, không dùng để tìm thành phần gây lỗi. Độ chính xác chỉ tới phút. Mức nền là 15 phút ngay trước, nên nếu khoảng đó đã có biến động, thời điểm tìm được có thể sai.
 
 ### 3.3.3 Phân biệt thời gian tự xử lý với thời gian chờ
 
-**Vấn đề.** Thời lượng span của thành phần gọi bao gồm cả thời gian chờ thành phần được gọi. Vì vậy, khi thời gian phản hồi của một thành phần tăng, thời lượng span của mọi thành phần gọi tới nó, trực tiếp hoặc gián tiếp, cũng tăng theo, và riêng thời lượng span không cho biết thành phần nào gây ra sự cố. Khi xếp hạng bằng MicroRank theo bài báo gốc, vốn dựa trên các yêu cầu chậm, thành phần gây lỗi chỉ đứng đầu ở 12 trong 110 lỗi của tập kiểm tra.
+**Công cụ `exclusive`.** Mục đích của `exclusive` là cho biết thành phần nào tự xử lý chậm và thành phần nào chỉ chậm do chờ. Thời lượng span của một thành phần gọi bao gồm cả thời gian chờ thành phần được gọi, nên khi một thành phần chậm đi, thời lượng span của mọi thành phần gọi tới nó cũng tăng theo. Công cụ tính exclusive time theo CRISP, tách thời gian của mỗi thành phần thành hai đại lượng:
+- `processing` là thời lượng span của thành phần trừ đi tổng thời lượng các span con của nó, tức phần thời gian thành phần tự xử lý;
+- `network in` là thời lượng lời gọi của thành phần gọi trừ đi thời lượng span phục vụ của thành phần, tức thời gian truyền trên mạng theo cả hai chiều và thời gian chờ trước khi thành phần bắt đầu xử lý.
 
-**Quyết định.** Công cụ `exclusive` tính exclusive time theo CRISP [15]: trừ thời gian chờ khỏi thời lượng của mỗi thành phần, nên một thành phần gọi chỉ chậm do chờ phản hồi không còn bị coi là chậm. Thời gian tự xử lý được tính trong một công cụ riêng, chấm điểm theo từng phút, để MicroRank vẫn được giữ đúng như bài báo gốc.
+Ví dụ, với một yêu cầu đi qua A → B → C, nếu C tự xử lý chậm thêm 500 ms thì thời lượng span của cả A, B và C đều tăng 500 ms, nhưng chỉ `processing` của C thay đổi; nếu đường mạng tới B chậm thêm 300 ms thì chỉ `network in` của B thay đổi. Công cụ trả về các chuỗi theo phút có điểm lệch từ 3 trở lên so với giờ tham chiếu, chỉ xét chiều tăng; mỗi dòng kết quả gồm thành phần, đại lượng, giá trị tham chiếu → giá trị cao nhất, điểm và khoảng phút bất thường.
 
-**Cơ chế.** Công cụ tách thời gian của mỗi thành phần thành hai đại lượng:
-- `processing` = thời lượng span của thành phần − tổng thời lượng các span con của nó (các lời gọi mà thành phần gửi đi), tức phần thời gian thành phần tự xử lý;
-- `network in` = thời lượng lời gọi của thành phần gọi − thời lượng span phục vụ của thành phần, tức phần thời lượng lời gọi không nằm trong span phục vụ: thời gian truyền trên mạng theo cả hai chiều và thời gian chờ trước khi thành phần bắt đầu xử lý.
+**Ưu điểm.** Một thành phần gọi chỉ chậm do chờ không có chuỗi nào bất thường, nên agent không bị dẫn tới thành phần gọi. Trên tập kiểm tra của Bank, với lỗi mạng ở thành phần có trace, `exclusive` gần như luôn xếp thành phần gây lỗi lên đầu; tính trên mọi loại lỗi, thành phần gây lỗi được xếp đầu nhiều hơn gần bốn lần so với MicroRank theo bài báo gốc. Mỗi thời lượng là hiệu của hai thời điểm đo trên cùng một máy, nên kết quả không bị ảnh hưởng bởi độ lệch đồng hồ giữa các máy.
 
-Ví dụ, một yêu cầu đi qua chuỗi A → B → C. Nếu C tự xử lý chậm thêm 500 ms, thời lượng span của cả A, B và C đều tăng 500 ms, nhưng chỉ `processing` của C thay đổi. Nếu đường mạng tới B chậm thêm 300 ms, chỉ `network in` của B thay đổi. Công cụ trả về các chuỗi theo phút có điểm lệch từ 3 trở lên so với giờ tham chiếu, chỉ xét chiều tăng; mỗi dòng kết quả gồm thành phần, đại lượng (`processing` hoặc `network in`), giá trị tham chiếu → giá trị cao nhất, điểm và khoảng phút bất thường. `processing` tăng nghĩa là thành phần tự xử lý chậm; `network in` tăng nghĩa là phần thời gian ngoài xử lý của thành phần tăng, thường do mạng hoặc hàng đợi giữa thành phần gọi và thành phần đó. Một thành phần gọi có thời lượng tăng chỉ do chờ lời gọi tới thành phần phía sau sẽ không có chuỗi nào bất thường.
+**Ví dụ.** Trong sự cố minh họa, `exclusive` chỉ ghi nhận một chuỗi bất thường là `network in` của `paymentservice`, dù thời lượng span của `checkoutservice` cũng tăng: `checkoutservice` chỉ chậm do chờ lời gọi tới `paymentservice` (bước Test của Bảng 3.5).
 
-CRISP [15] dựng đường găng của mỗi yêu cầu. Trên Bank, chỉ khoảng 4% span có các span con chạy chồng lên nhau, nên nhóm dùng phép trừ đơn giản làm phép gần đúng thay cho việc dựng đường găng; ảnh hưởng của các span chồng nhau tới thứ hạng chưa được đo riêng. Mỗi thời lượng là hiệu của hai thời điểm đo trên cùng một máy, nên phép trừ các thời lượng không bị ảnh hưởng bởi độ lệch đồng hồ giữa các máy.
-
-**Hiệu quả.** Trên tập kiểm tra của Bank, với lỗi mạng ở thành phần có trace, `exclusive` gần như luôn xếp thành phần gây lỗi lên đầu, và thời điểm bắt đầu tăng thường sát với thời điểm lỗi. Tính trên mọi loại lỗi, thành phần gây lỗi được xếp đầu nhiều hơn gần bốn lần so với MicroRank theo bài báo gốc.
-
-**Ví dụ.** Trong sự cố minh họa, `exclusive` chỉ ghi nhận một chuỗi bất thường là `network in` của `paymentservice`, dù thời lượng span của `checkoutservice` cũng tăng: `checkoutservice` chỉ chậm do chờ lời gọi tới `paymentservice` (bước Test của Bảng 3.5). Vì `paymentservice` không ghi span, đại lượng này bao gồm cả thời gian truyền trên mạng lẫn thời gian `paymentservice` tự xử lý (điều kiện thứ hai dưới đây).
-
-**Giới hạn.** Phép trừ đòi hỏi hai điều kiện:
-- **Các lời gọi con chạy tuần tự.** Khi các lời gọi con chạy song song, tổng thời lượng của chúng lớn hơn thời gian chờ thực tế, nên `processing` bị tính thấp hơn thực tế; kết quả âm được tính là 0.
-- **Thành phần được gọi có ghi span.** Nếu không, toàn bộ thời lượng lời gọi được tính là `network in` của thành phần được gọi. Khi đó, `network in` bao gồm cả thời gian thành phần đó tự xử lý, và công cụ không phân biệt được mạng chậm với thành phần tự xử lý chậm.
-
-Ngoài ra, `exclusive` không thay thế được BARO đối với lỗi tài nguyên: chỉ 5/15 lỗi CPU và 6/26 lỗi đĩa hoặc bộ nhớ có thành phần gây lỗi đứng đầu, vì các lỗi này thường không làm yêu cầu chậm đi.
+**Nhược điểm.**
+- **Lời gọi con chạy song song.** Tổng thời lượng của các lời gọi con lớn hơn thời gian chờ thực tế, nên `processing` bị tính thấp hơn thực tế; kết quả âm được tính là 0. CRISP xử lý trường hợp này bằng cách dựng đường găng của mỗi yêu cầu, còn công cụ dùng phép trừ đơn giản làm phép gần đúng, vì trên Bank chỉ khoảng 4% span có các span con chạy chồng lên nhau.
+- **Thành phần được gọi không ghi span.** Toàn bộ thời lượng lời gọi được tính là `network in` của thành phần được gọi, nên công cụ không phân biệt được mạng chậm với thành phần tự xử lý chậm. Trong sự cố minh họa, `network in` của `paymentservice` gồm cả thời gian truyền trên mạng lẫn thời gian `paymentservice` tự xử lý.
+- **Lỗi tài nguyên.** Chỉ 5/15 lỗi CPU và 6/26 lỗi đĩa hoặc bộ nhớ có thành phần gây lỗi đứng đầu, vì các lỗi này thường không làm yêu cầu chậm đi.
 
 ### 3.3.4 Quan sát các thành phần không ghi span
 
-**Vấn đề.** Thành phần không có trace là thành phần không tự ghi span. Trong trace, thành phần này chỉ xuất hiện gián tiếp, qua span `client` của thành phần gọi, nếu span đó ghi tên nó trong thuộc tính `peer.service` hoặc `server.address`. Trong thực tế, các hệ thống hiếm khi được gắn đầy đủ thư viện ghi trace:
-- Phần mềm hạ tầng như máy chủ web, bộ cân bằng tải, cơ sở dữ liệu hoặc bộ nhớ đệm thường không ghi span. Trên Bank, các máy chủ web Apache, cơ sở dữ liệu MySQL và bộ nhớ đệm Redis không có span nào.
-- Một số dịch vụ không gắn được thư viện ghi trace. Trên Online Boutique phiên bản 0.10.3, `currencyservice` và `paymentservice` gặp lỗi khi bật chức năng ghi trace, nên phải chạy mà không ghi trace. Tổng cộng, 6 trong 11 thành phần của Online Boutique không ghi span.
-
-Hình 3.4 thể hiện đường đi của một yêu cầu đặt hàng trên Online Boutique; các thành phần có viền nét đứt không ghi span.
+Thành phần không có trace là thành phần không tự ghi span, như máy chủ web, cơ sở dữ liệu, bộ nhớ đệm, hoặc một dịch vụ không gắn được thư viện ghi trace. Trên Bank, các máy chủ web Apache, cơ sở dữ liệu MySQL và bộ nhớ đệm Redis không có span nào; trên Online Boutique, 6 trong 11 thành phần không ghi span. Hình 3.4 thể hiện đường đi của một yêu cầu đặt hàng trên Online Boutique; các thành phần có viền nét đứt không ghi span.
 
 ```mermaid
 flowchart LR
@@ -402,69 +370,67 @@ Giả sử mạng tới `paymentservice` gặp lỗi. Bảng 3.4 minh họa nh�
 | `checkoutservice` gọi `paymentservice` | 2 ms | 200 ms |
 | `paymentservice` xử lý lời gọi | không có span | không có span |
 
-Phần thời gian tăng thêm nằm ở lời gọi tới `paymentservice`, nhưng trong trace chỉ thể hiện ở các span của `checkoutservice` và `frontend`. Trong các thành phần có span, `checkoutservice` là thành phần gần `paymentservice` nhất trên đường gọi, nên agent dễ xác định nhầm nguyên nhân là `checkoutservice`.
+Phần thời gian tăng thêm nằm ở lời gọi tới `paymentservice`, nhưng trong trace chỉ thể hiện ở các span của `checkoutservice` và `frontend`, nên agent dễ xác định nhầm nguyên nhân là `checkoutservice`. Mức độ khó quan sát phụ thuộc vào vị trí của thành phần trên đường đi của yêu cầu. Ở cuối đường đi, như `paymentservice`, cơ sở dữ liệu hoặc bộ nhớ đệm, thời gian của thành phần nằm trong span của thành phần gọi. Ở đầu đường đi, như máy chủ web Apache trên Bank, không span nào chứa thời gian của thành phần, chỉ còn metric và log của chính nó. Ở giữa đường đi, trace có thể bị tách thành hai phần rời nhau. `calls` và `exclusive` quan sát được trường hợp thứ nhất, `red` và `logs` quan sát được trường hợp thứ hai; trường hợp thứ ba chưa được xử lý.
 
-Ảnh hưởng tới việc xác định nguyên nhân phụ thuộc vào vị trí của thành phần trên đường đi của yêu cầu:
-- **Ở cuối đường đi** (cơ sở dữ liệu, bộ nhớ đệm, `paymentservice`): thời gian của thành phần được tính vào span `client` của thành phần gọi, như dòng thứ ba của Bảng 3.4, nên thành phần gọi dễ bị coi là nguyên nhân.
-- **Ở giữa đường đi:** nếu thành phần không chuyển tiếp ngữ cảnh trace, trace bị tách thành hai trace rời nhau, và quan hệ gọi giữa phần trước và phần sau bị mất.
-- **Ở đầu đường đi** (máy chủ web Apache trên Bank): không span nào chứa thời gian của thành phần, kể cả độ trễ mạng giữa nó và thành phần kế tiếp; chỉ còn metric và log của chính thành phần đó.
+**Công cụ `calls`.** Mục đích của `calls` là cho biết lời gọi giữa hai thành phần nào chậm đi hoặc giảm về số lượng. Công cụ liệt kê các cặp thành phần gọi → thành phần được gọi, với số lời gọi và thời lượng trung bình của lời gọi, so với giờ tham chiếu. Một lời gọi là một span của thành phần gọi có span con nằm trên thành phần khác; khi thành phần được gọi không ghi span, lời gọi được nhận ra qua tên của thành phần được gọi ghi trên span của thành phần gọi (trường `call_target`, mục 3.2). Thời lượng của lời gọi là thời lượng của chính span đó, tính từ lúc gửi lời gọi tới lúc nhận phản hồi.
 
-Khi tên của thành phần không được ghi trên span của thành phần gọi, các công cụ dựa trên trace không thể đưa thành phần đó vào danh sách nghi ngờ. Khi dùng bốn mô hình để trả lời cùng 12 câu hỏi của Bank, có 5 câu hỏi mà mọi mô hình đều trả lời sai. Nhóm kiểm tra lại dữ liệu của 5 câu hỏi này: 4 câu có lỗi mạng ở máy chủ web Apache, thành phần nằm ở đầu đường đi, không có span nào và chỉ có 3 metric liên quan tới mạng (số kết nối FIN-WAIT, CLOSE-WAIT và tổng số kết nối TCP). Ở cả 4 câu, các mô hình đều xác định nhầm nguyên nhân là các thành phần phía sau, như các máy thuộc nhóm IG, MG hoặc container `dockerB1`.
+**Ưu điểm.** Công cụ chỉ ra phần chậm nằm giữa hai thành phần nào, và thấy được cả thành phần không ghi span nằm ở cuối đường đi.
 
-Log cũng hiếm khi trực tiếp chỉ ra nguyên nhân. Trên Bank, chỉ 5 trong 154 lỗi làm xuất hiện thêm một loại dòng log mới, hoặc làm tăng số lượng một loại dòng log, tại thành phần gây lỗi; ở đây, loại dòng log là nhóm các dòng giống nhau sau khi bỏ các giá trị số. Như vậy, việc tìm dòng log báo lỗi hiếm khi dẫn tới nguyên nhân.
+**Ví dụ.** Trong sự cố minh họa, thời lượng trung bình của lời gọi `checkoutservice → paymentservice` tăng từ 1,5 ms lên 43,6 ms, dù `paymentservice` không ghi span (bước RED của Bảng 3.5).
 
-**Quyết định.** Bộ công cụ hỗ trợ quan sát thành phần không có trace khi thành phần nằm ở cuối hoặc ở đầu đường đi, chưa hỗ trợ trường hợp nằm ở giữa, và sử dụng log theo cách khác với việc tìm dòng báo lỗi:
-- **Ở cuối đường đi:** trường `call_target` (mục 3.2, biến đổi 4) được dùng trong `calls` và `exclusive`; `traces` vẫn không xếp hạng được thành phần đó, vì nó không có thao tác nào trong trace.
-- **Ở đầu đường đi:** `red` tính lưu lượng và lỗi từ log của chính thành phần, còn `overview` liệt kê các thành phần không có span để agent biết cần xem xét chúng qua log và metric.
-- **Ở giữa đường đi:** phương pháp chưa xử lý trường hợp trace bị tách đôi. Trong dữ liệu của nhóm chưa xuất hiện trường hợp này, vì các thành phần không có trace đều nằm ở đầu hoặc ở cuối đường đi.
-- **Đối với log:** `red` đếm số dòng log mỗi phút như một chuỗi lưu lượng, nên lượng log giảm mạnh cũng là một tín hiệu; còn `logs` cho phép agent trích một giá trị số trong dòng log, ví dụ thời gian xử lý, để tính trung vị và phân vị 95 theo phút.
+**Nhược điểm.** Công cụ chỉ báo thời lượng trung bình, nên không phân biệt được trễ mạng với mất gói tin. Số lời gọi giảm chỉ cho biết lưu lượng giữa hai thành phần đã giảm, chưa cho biết yêu cầu có tới được thành phần được gọi hay không. Thành phần không được thành phần nào gọi tới, như máy chủ web Apache trên Bank, hoặc không được ghi tên trên span của thành phần gọi, không xuất hiện trong kết quả.
 
-**Cơ chế.**
-- **`calls`** liệt kê các cặp thành phần gọi → thành phần được gọi, với số lời gọi và thời lượng trung bình của lời gọi, so với giờ tham chiếu. Một lời gọi là một span của thành phần gọi có span con nằm trên thành phần khác, hoặc một span có ghi `call_target` khi thành phần được gọi không ghi span. Trường `call_target` chỉ được dùng khi span không có span con nào trên thành phần khác, nên một lời gọi không bị đếm theo cả hai cách. Thời lượng của lời gọi là thời lượng của chính span đó, tính từ lúc gửi lời gọi tới lúc nhận phản hồi, không phải thời gian xử lý của toàn bộ thành phần gọi. Thời lượng lời gọi tăng cho biết phần chậm nằm giữa hai thành phần nào. Số lời gọi giảm mạnh chỉ cho biết lưu lượng giữa hai thành phần đã giảm; để biết yêu cầu có tới được thành phần được gọi hay không, cần thêm bằng chứng như span lỗi.
-- **`red`** trả về các chuỗi lưu lượng, lỗi và thời lượng theo từng phút, theo phương pháp RED [9], cho mọi thành phần hoặc cho một thành phần được chỉ định. Các chuỗi được giữ riêng theo nguồn: số dòng log, số dòng log mang mã HTTP 5xx, số span, số span lỗi và thời lượng span trung bình. Những phút thuộc một đợt tăng hoặc giảm, xác định theo cùng quy tắc của `onset` (mục 3.3.2), được đánh dấu tăng (↑) hoặc giảm (↓). Số dòng log chỉ phản ánh lưu lượng khi mỗi yêu cầu ghi đúng một dòng, như trong log truy cập của máy chủ web.
-- **`logs`** trả về số dòng log mỗi phút và một số dòng mẫu của một thành phần. Agent cũng có thể chỉ định một giá trị số trong dòng log bằng một biểu thức chính quy; khi đó, công cụ trả về trung vị và phân vị 95 của giá trị đó theo từng phút. Ví dụ, dòng log truy cập `GET /login 200 22.695 ms` của Sock Shop chứa thời gian xử lý của yêu cầu; biểu thức `([0-9.]+) ms` trích ra giá trị này, để agent xác định thời gian xử lý tại thành phần đó có tăng hay không.
+**Công cụ `red`.** Mục đích của `red` là cho biết lưu lượng, lỗi và thời lượng của từng thành phần thay đổi thế nào theo từng phút, kể cả thành phần không có trace. Theo phương pháp RED, công cụ trả về các chuỗi theo phút cho mọi thành phần hoặc cho một thành phần được chỉ định, giữ riêng theo nguồn: số dòng log, số dòng log mang mã HTTP 5xx, số span, số span lỗi và thời lượng span trung bình. Những phút thuộc một đợt tăng hoặc giảm, xác định theo cùng cách tìm đợt lệch của `onset` (mục 3.3.2), được đánh dấu tăng (↑) hoặc giảm (↓).
 
-**Ví dụ.**
-- **Ở cuối đường đi:** trong sự cố minh họa, lời gọi `checkoutservice → paymentservice` xuất hiện trong `calls` và `exclusive` dù `paymentservice` không ghi span (bước RED và Test của Bảng 3.5).
-- **Ở đầu đường đi:** ở câu hỏi bank-025, `red` cho thấy số dòng log truy cập của `apache01` giảm từ 370 xuống 4 dòng mỗi phút, trong khi số dòng log truy cập của `apache02` tăng từ 397 lên 720 dòng mỗi phút: `apache01` gần như ngừng phục vụ và `apache02` tiếp nhận phần tải đó.
+**Ưu điểm.** Lượng log giúp quan sát thành phần không có trace nằm ở đầu đường đi, và việc xét cả chiều giảm cho thấy một thành phần ngừng phục vụ.
 
-**Giới hạn.** `red` không phát hiện được lỗi tài nguyên khi yêu cầu vẫn được xử lý bình thường, ví dụ đĩa đầy hoặc mức sử dụng CPU cao. Trong sự cố minh họa, lượng log của `paymentservice` không thay đổi; lỗi chỉ thể hiện qua lời gọi từ `checkoutservice`.
+**Ví dụ.** Ở câu hỏi bank-025, `red` cho thấy số dòng log truy cập của `apache01` giảm từ 370 xuống 4 dòng mỗi phút, trong khi số dòng log truy cập của `apache02` tăng từ 397 lên 720 dòng mỗi phút: `apache01` gần như ngừng phục vụ và `apache02` tiếp nhận phần tải đó.
 
-### 3.3.5 Điều chỉnh định nghĩa yêu cầu bất thường của MicroRank
+**Nhược điểm.** Số dòng log chỉ phản ánh lưu lượng khi mỗi yêu cầu ghi đúng một dòng, như trong log truy cập của máy chủ web. Công cụ không phát hiện được lỗi tài nguyên khi yêu cầu vẫn được xử lý bình thường, ví dụ đĩa đầy hoặc mức sử dụng CPU cao; trong sự cố minh họa, lượng log của `paymentservice` cũng không thay đổi.
 
-**Vấn đề.** Theo công thức 1 của bài báo MicroRank [14], một yêu cầu bị coi là bất thường khi thời lượng của nó vượt tổng các giá trị μ + 1,5σ của mọi span trong yêu cầu, với μ và σ là trung bình và độ lệch chuẩn thời lượng của thao tác ứng với từng span. Vì các span lồng nhau, tổng này tính lặp thời gian của các span con, nên ngưỡng cao hơn thời gian phản hồi thực tế hàng trăm lần. Ở 70 trong 136 câu hỏi của Bank, không yêu cầu nào trong khoảng thời gian của câu hỏi bị coi là bất thường, khiến bảng xếp hạng không còn ý nghĩa. Mã nguồn của tác giả cũng khác với bài báo ở ngưỡng (công thức 1) và trọng số (công thức 7, 8).
+**Công cụ `logs`.** Mục đích của `logs` là cho agent đọc log của một thành phần. Công cụ trả về số dòng log mỗi phút và một số dòng mẫu. Agent cũng có thể chỉ định một giá trị số trong dòng log bằng một biểu thức chính quy; khi đó, công cụ trả về trung vị và phân vị 95 của giá trị đó theo từng phút, kèm mức của một giờ trước khoảng đang xét.
 
-**Quyết định.** Nhóm triển khai lại MicroRank đúng theo bài báo, kèm một kiểm thử tái hiện ví dụ trong bài báo, và chỉ thay đổi định nghĩa yêu cầu bất thường.
+**Ưu điểm.** Agent đọc được thời gian xử lý ghi trong log, nên kiểm tra được một thành phần không có trace có tự xử lý chậm hay không (mục 3.4.2 có ví dụ với `shippingservice`).
 
-**Cơ chế.** `traces` xếp hạng các thành phần theo mức độ xuất hiện trong các yêu cầu bất thường, qua bốn bước:
-1. Chia các yêu cầu thành hai nhóm. Hai yêu cầu được coi là cùng dạng khi có cùng cây thao tác: cùng các thao tác, mỗi thao tác là một thành phần ở vai trò phục vụ hoặc gọi ra, với cùng quan hệ cha–con. Thời lượng của một yêu cầu là thời lượng của span dài nhất trong trace. Một yêu cầu là bất thường nếu thời lượng của nó vượt phân vị 99 thời lượng của các yêu cầu cùng dạng trong giờ tham chiếu, hoặc nếu nó có một span gọi không có span con, trong khi loại lời gọi đó thường có span con ở thành phần được gọi. Phân vị 99 riêng của một dạng chỉ được dùng khi dạng đó có từ 100 yêu cầu trở lên trong giờ tham chiếu; nếu ít hơn, công cụ dùng phân vị 99 của mọi yêu cầu. Tiêu chí thiếu span chỉ áp dụng cho loại lời gọi xuất hiện trong ít nhất 100 yêu cầu của giờ tham chiếu, và trong ít nhất 99% số yêu cầu đó, lời gọi đều có span con. Tiêu chí này giả định trace được thu thập đầy đủ, nên span bị mất trong quá trình thu thập cũng bị tính là lời gọi thất bại. Các yêu cầu còn lại là bình thường.
+**Ví dụ.** Dòng log truy cập `GET /login 200 22.695 ms` của Sock Shop chứa thời gian xử lý của yêu cầu; biểu thức `([0-9.]+) ms` trích ra giá trị này, để agent xác định thời gian xử lý tại thành phần đó có tăng hay không.
+
+**Nhược điểm.** Dòng log báo lỗi hiếm khi xuất hiện: trên Bank, chỉ 5 trong 154 lỗi làm xuất hiện thêm một loại dòng log mới, hoặc làm tăng số lượng một loại dòng log, tại thành phần gây lỗi. Agent phải tự viết biểu thức chính quy cho từng định dạng log, và ở chế độ đếm dòng, công cụ không so với mức nền.
+
+### 3.3.5 Xếp hạng thành phần theo các yêu cầu bất thường
+
+**Công cụ `traces`.** Mục đích của `traces` là xếp hạng các thành phần theo mức độ xuất hiện trong các yêu cầu bất thường, theo phương pháp MicroRank. Công cụ thực hiện bốn bước:
+1. Chia các yêu cầu thành hai nhóm. Hai yêu cầu được coi là cùng dạng khi có cùng cây thao tác, mỗi thao tác là một thành phần ở vai trò phục vụ hoặc gọi ra. Thời lượng của một yêu cầu là thời lượng của span dài nhất trong trace. Một yêu cầu là bất thường nếu thời lượng của nó vượt phân vị 99 của các yêu cầu cùng dạng trong giờ tham chiếu, hoặc nếu nó có một span gọi không có span con, trong khi loại lời gọi đó thường có span con ở thành phần được gọi; các yêu cầu còn lại là bình thường. Định nghĩa này khác với bài báo: ngưỡng gốc cộng dồn giá trị $\mu + 1{,}5\sigma$ của mọi span trong yêu cầu, kể cả các span lồng nhau, nên cao hơn thời gian phản hồi thực tế hàng trăm lần, và ở 70 trong 136 câu hỏi của Bank không yêu cầu nào bị coi là bất thường.
 2. Dựng đồ thị gồm hai loại cạnh: cạnh nối mỗi yêu cầu với các thao tác mà yêu cầu đó đi qua, và cạnh nối mỗi thao tác với các thao tác mà nó gọi.
 3. Chạy PageRank cá nhân hóa trên đồ thị, một lần cho mỗi nhóm, để mỗi thao tác có một điểm trong nhóm bất thường và một điểm trong nhóm bình thường.
-4. Kết hợp hai điểm bằng công thức Ochiai có trọng số (công thức 8 của bài báo). Với mỗi thao tác o, gọi F và P là điểm PageRank của o trong nhóm bất thường và nhóm bình thường; N_ef và N_ep là số yêu cầu bất thường và bình thường có chứa o; N_f là tổng số yêu cầu bất thường. Khi đó:
+4. Kết hợp hai điểm bằng công thức Ochiai có trọng số. Với mỗi thao tác $o$, gọi $F$ và $P$ là điểm PageRank của $o$ trong nhóm bất thường và nhóm bình thường; $N_{ef}$ và $N_{ep}$ là số yêu cầu bất thường và bình thường có chứa $o$; $N_f$ là tổng số yêu cầu bất thường. Khi đó:
 
-   O_ef = F · N_ef,  O_nf = F · (N_f − N_ef),  O_ep = P · N_ep
+   $$O_{ef} = F \cdot N_{ef}, \quad O_{nf} = F \cdot (N_f - N_{ef}), \quad O_{ep} = P \cdot N_{ep}$$
 
-   Ochiai(o) = O_ef / √[(O_ef + O_ep) × (O_ef + O_nf)]
+   $$\mathrm{Ochiai}(o) = \frac{O_{ef}}{\sqrt{(O_{ef} + O_{ep})(O_{ef} + O_{nf})}}$$
 
    Điểm của một thành phần là điểm cao nhất trong các thao tác của thành phần đó.
 
-Thành phần có điểm cao là thành phần xuất hiện nhiều trong các yêu cầu bất thường so với trong các yêu cầu bình thường, sau khi đã tính theo trọng số PageRank. Công thức đối chiếu mức độ xuất hiện giữa hai nhóm; một thành phần xuất hiện trong mọi yêu cầu vẫn có điểm khác 0 và vẫn có thể có thứ hạng cao, nên agent cần kiểm tra thêm trước khi coi thành phần đó là nguyên nhân. Công cụ chỉ xếp hạng khi có cả yêu cầu bất thường lẫn yêu cầu bình thường; nếu thiếu một trong hai nhóm, hoặc thiếu dữ liệu trong giờ tham chiếu, công cụ báo không có kết quả.
+Công cụ chỉ xếp hạng khi có cả yêu cầu bất thường lẫn yêu cầu bình thường; nếu thiếu một trong hai nhóm, hoặc thiếu dữ liệu trong giờ tham chiếu, công cụ báo không có kết quả.
 
-**Giới hạn.** MicroRank chỉ xếp hạng các thành phần có trace. Vì ngưỡng là phân vị 99 của giờ tham chiếu, ngay cả khi hệ thống hoạt động bình thường, một số yêu cầu vẫn có thể vượt ngưỡng và bị coi là bất thường; khi đó, công cụ vẫn trả về một bảng xếp hạng dù không có lỗi. Trong sự cố minh họa, `emailservice` đứng đầu dù không phải thành phần gây lỗi, còn `paymentservice` không có trong bảng.
+**Ưu điểm.** Công cụ dùng toàn bộ trace trong khoảng đang xét và không cần biết trước thành phần nghi ngờ. Vì điểm được tính bằng cách đối chiếu hai nhóm yêu cầu, một thao tác xuất hiện nhiều trong cả các yêu cầu bình thường bị hạ thứ hạng.
+
+**Ví dụ.** Trong sự cố minh họa, `emailservice` đứng đầu bảng xếp hạng dù không phải thành phần gây lỗi, còn `paymentservice` không có trong bảng vì không ghi span.
+
+**Nhược điểm.** Công cụ chỉ xếp hạng các thành phần có trace. Vì ngưỡng là phân vị 99 của giờ tham chiếu, ngay cả khi hệ thống hoạt động bình thường, một số yêu cầu vẫn có thể vượt ngưỡng; khi đó, công cụ vẫn trả về một bảng xếp hạng dù không có lỗi. Một thành phần xuất hiện trong mọi yêu cầu vẫn có điểm khác 0 và có thể đứng cao, nên agent cần kiểm tra thêm trước khi coi thành phần đó là nguyên nhân. Span bị mất trong quá trình thu thập cũng bị tính là lời gọi thất bại.
 
 ## 3.4 Thiết kế agent
 
 ### 3.4.1 Agent điều tra
 
-Agent điều tra nhận ba đầu vào: câu hỏi hoặc cảnh báo của người vận hành, danh sách công cụ kèm mô tả, và một quy trình điều tra. Quy trình do nhóm xây dựng dựa trên vòng lặp Triage – Examine – Diagnose – Test – Treat trong sách SRE của Google [8] (mục 2.2): bước Examine được tách thành hai bước RED và USE, và có thêm bước Conclude để viết kết luận. Quy trình gồm sáu bước:
+Agent điều tra nhận ba đầu vào: câu hỏi hoặc cảnh báo của người vận hành, danh sách công cụ kèm mô tả, và một quy trình điều tra. Quy trình do nhóm xây dựng dựa trên vòng lặp Triage – Examine – Diagnose – Test – Treat trong sách SRE của Google (mục 2.2): bước Examine được tách thành hai bước RED và USE, và có thêm bước Conclude để viết kết luận. Quy trình gồm sáu bước:
 1. *Triage:* xác định triệu chứng, mức độ nghiêm trọng và thời điểm bắt đầu.
-2. *RED, từ trên xuống* [9]: với từng thành phần trên đường đi của yêu cầu, xem xét lưu lượng, lỗi và thời lượng.
-3. *USE, từ dưới lên* [10]: với từng tài nguyên (CPU, bộ nhớ, đĩa, mạng) của mọi thành phần, xem xét mức sử dụng, mức bão hòa và lỗi.
+2. *RED, từ trên xuống*: với từng thành phần trên đường đi của yêu cầu, xem xét lưu lượng, lỗi và thời lượng.
+3. *USE, từ dưới lên*: với từng tài nguyên (CPU, bộ nhớ, đĩa, mạng) của mọi thành phần, xem xét mức sử dụng, mức bão hòa và lỗi.
 4. *Diagnose:* liệt kê các nguyên nhân có thể giải thích những gì đã quan sát.
 5. *Test:* chọn công cụ để phân biệt các nguyên nhân đó với nhau.
 6. *Conclude:* nêu nguyên nhân, cơ chế dẫn tới triệu chứng, bằng chứng và những điểm chưa chắc chắn.
 
-Bước Treat chỉ được dùng trong chế độ sửa trực tiếp (mục 3.4.3). Quy trình là một phương pháp, không phải thứ tự bắt buộc: agent có thể lặp lại, bỏ qua hoặc quay lại một bước. Lời nhắc của agent chỉ gồm câu hỏi, một câu giới thiệu công cụ và sáu bước trên.
+Bước Treat chỉ được dùng trong chế độ khắc phục (mục 3.4.3). Quy trình là một phương pháp, không phải thứ tự bắt buộc: agent có thể lặp lại, bỏ qua hoặc quay lại một bước. Lời nhắc của agent chỉ gồm câu hỏi, một câu giới thiệu công cụ và sáu bước trên.
 
 Agent tự chọn công cụ, thứ tự gọi và khoảng thời gian cần xem xét. Nếu câu hỏi chỉ nêu một mốc thời gian, ví dụ "cảnh báo lúc 06:28", agent bắt đầu từ mốc đó rồi mở rộng hoặc thu hẹp khoảng thời gian để tìm lúc triệu chứng xuất hiện. Agent tự quyết định khi nào đã đủ bằng chứng để kết luận; nếu không phát hiện dấu hiệu sự cố, agent kết luận không quan sát thấy sự cố trong dữ liệu đã xem xét, chứ không khẳng định hệ thống không có sự cố. Khi bước phản biện được bật, kết luận được chuyển cho agent phản biện (mục 3.4.2).
 
@@ -472,55 +438,44 @@ Agent tự chọn công cụ, thứ tự gọi và khoảng thời gian cần xe
 
 ### 3.4.2 Agent phản biện
 
-**Vấn đề.** Khi phân tích các phiên điều tra trên Bank, nhóm nhận thấy agent thường trả lời đúng khi nguyên nhân là tín hiệu nổi bật nhất, tức tín hiệu đứng đầu bảng xếp hạng của BARO, exclusive time hoặc MicroRank, nhưng thường trả lời sai trong các trường hợp còn lại (mục 1.3.3). Agent không thiếu dữ liệu: trong nhiều phiên trả lời sai, agent đã truy vấn đúng thành phần gây lỗi nhưng vẫn kết luận theo một thành phần khác. Vấn đề nằm ở việc agent chọn ngay tín hiệu nổi bật nhất làm kết luận, mà không kiểm chứng tín hiệu đó có thực sự là nguyên nhân của sự cố đang điều tra hay không. Chỉnh cách diễn đạt kết quả của công cụ không khắc phục được kiểu sai này.
+Trong quá trình xem lại các phiên điều tra trên Bank, nhóm nhận thấy một số kết luận dựa chủ yếu vào tín hiệu nổi bật nhất trong kết quả công cụ (mục 1.3.3). Có phiên agent đã truy vấn thành phần gây lỗi, nhưng chưa sử dụng thông tin thu được để kiểm tra lại cách giải thích đang theo đuổi. Những trường hợp này gợi ý rằng việc cung cấp dữ liệu và công cụ chưa đủ để agent xem xét kỹ các khả năng trước khi kết luận.
 
-**Quyết định.** Việc kiểm tra lại chỉ có ích khi được đối chiếu với dữ liệu: nếu chỉ đọc lại lập luận, agent phản biện cũng dễ chấp nhận những bước suy luận không khớp với dữ liệu. Vì vậy, agent phản biện kiểm tra lại kết luận dựa trên chính dữ liệu, thông qua cùng bộ công cụ, chứ không chỉ đọc lại lập luận.
+Từ quan sát đó, nhóm bổ sung một agent phản biện để kiểm tra lại mối liên hệ giữa bằng chứng và kết luận. Nhiệm vụ của agent này là tìm những bước suy luận chưa được dữ liệu hỗ trợ, bằng chứng mâu thuẫn hoặc cách giải thích khác phù hợp với triệu chứng. Agent phản biện được sử dụng cùng bộ công cụ để tự đối chiếu với dữ liệu khi cần.
 
-**Cơ chế.** Sau khi agent điều tra đưa ra kết luận, agent phản biện kiểm tra lại kết luận đó trên dữ liệu:
-- **Chạy trong một phiên riêng.** Agent phản biện không dùng chung ngữ cảnh với agent điều tra, nhưng được đọc lập luận của agent điều tra để kiểm tra từng bước. Agent phản biện độc lập về phiên làm việc, nhưng không độc lập với lập luận đã có.
-- **Đầu vào:** câu hỏi ban đầu; phần giải thích mà agent điều tra đã viết; các lần gọi công cụ của agent điều tra theo đúng thứ tự, gồm tên công cụ, tham số và lý do gọi; và kết luận. Agent phản biện không nhận kết quả công cụ mà agent điều tra đã đọc; khi cần dữ liệu, agent phản biện tự gọi lại cùng bộ công cụ.
-- **Nội dung kiểm tra:** mỗi bước suy luận, theo đúng thứ tự đã nêu, có phù hợp với dữ liệu không; có bằng chứng nào mâu thuẫn với kết luận không; có cách giải thích nào phù hợp với triệu chứng hơn không.
-- **Đầu ra:** mở đầu bằng `UPHELD` (giữ nguyên) hoặc `REFUTED` (bác bỏ), kèm lý do. Nếu bác bỏ, agent phản biện nêu cách giải thích mà nó cho là phù hợp với dữ liệu hơn.
-- **Chỉ một vòng:** ý kiến phản biện được gửi lại agent điều tra đúng một lần. Agent điều tra xem xét, kiểm tra thêm bằng công cụ nếu cần, rồi đưa ra kết luận cuối cùng; quyền quyết định thuộc về agent điều tra.
+Khi được bật, bước phản biện diễn ra sau kết luận ban đầu của agent điều tra:
 
-**Hiệu quả.** Trong các lần chạy thử trên OpenRCA và Online Boutique, phản biện sửa được một số kết luận sai, chủ yếu ở các sự cố có lỗi tại dịch vụ không có trace, trong đó có sự cố minh họa. Phản biện cũng có thể sai: agent phản biện đôi khi bác bỏ cả kết luận đúng, và có lúc khiến agent điều tra nêu thêm những sự cố không tồn tại.
+1. **Tiếp nhận nội dung điều tra.** Agent phản biện chạy trong một phiên riêng, nhận câu hỏi ban đầu, phần giải thích, lịch sử gọi công cụ theo đúng thứ tự, gồm tham số và lý do gọi, cùng kết luận của agent điều tra. Kết quả công cụ không được chuyển nguyên văn; agent phản biện có thể tự truy vấn lại dữ liệu.
+2. **Đưa ra ý kiến kiểm tra.** Agent được yêu cầu mở đầu bằng `UPHELD` (giữ nguyên) hoặc `REFUTED` (bác bỏ), kèm lý do. Nếu bác bỏ, agent nêu cách giải thích mà nó cho là phù hợp với dữ liệu hơn.
+3. **Xem xét lại kết luận.** Ý kiến phản biện được gửi lại agent điều tra một lần. Agent điều tra cân nhắc ý kiến này, kiểm tra thêm bằng công cụ nếu cần, rồi đưa ra câu trả lời cuối cùng.
 
-**Ví dụ.** Xét một phiên có lỗi trễ mạng ở `shippingservice`, cũng là một dịch vụ không có trace. Agent điều tra xác định đúng triệu chứng qua log truy cập của `frontend`, đọc bằng `logs`: trung vị thời gian xử lý của `GET /cart` tăng khoảng 300 ms, của `/cart/checkout` tăng khoảng 630 ms, còn thời gian xử lý các yêu cầu tới trang sản phẩm không thay đổi. Tuy nhiên, agent điều tra kết luận rằng chưa xác định được thành phần gây ra sự cố. Agent phản biện tự kiểm tra lại bằng `logs` và tìm thêm ba bằng chứng:
-- `POST /cart`, tức thao tác ghi vào giỏ hàng, vẫn chỉ mất 1–2 ms, nên không ghi nhận độ chậm khi ghi vào giỏ hàng;
-- log của `shippingservice` ghi thời điểm nhận và hoàn tất từng yêu cầu: trong sự cố, trung vị thời gian xử lý là 34 micro giây, so với 42 micro giây khi bình thường, nên chính `shippingservice` không xử lý chậm;
-- log của `checkoutservice` cho thấy mỗi lần thanh toán có hai lần gọi `shippingservice`, để lấy báo giá và để tạo đơn gửi hàng, và thời gian chờ sau mỗi lần gọi khoảng 300 ms, so với 3–15 ms khi bình thường.
+Ví dụ, trong một phiên trên Online Boutique, agent điều tra nhận thấy thời gian phản hồi tại `frontend` tăng nhưng chưa xác định được thành phần gây ra sự cố. Agent phản biện đọc thêm log của `shippingservice` và `checkoutservice`: thời gian từ lúc `shippingservice` nhận đến lúc hoàn tất yêu cầu không tăng, trong khi thời gian chờ sau mỗi lời gọi tới dịch vụ này tăng khoảng 300 ms. Agent điều tra xem xét các bằng chứng đó rồi sửa kết luận theo hướng độ trễ nằm ở lời gọi tới `shippingservice`, ngoài phần xử lý được log của dịch vụ ghi lại. Ví dụ này minh họa cách phản biện bổ sung bằng chứng cho kết luận.
 
-Từ đó, agent phản biện bác bỏ kết luận và đề xuất cách giải thích khác: mỗi lời gọi tới `shippingservice` bị trễ thêm khoảng 300 ms, và phần trễ này nằm ngoài thời gian xử lý của dịch vụ đó. Agent điều tra kiểm tra lại các bằng chứng này rồi sửa kết luận: bước thanh toán gọi `shippingservice` hai lần nên chậm thêm khoảng 650 ms. Giả thuyết `GET /cart` gọi `shippingservice` một lần nên chậm thêm khoảng 300 ms phù hợp với mức tăng đo được, nhưng chưa được kiểm chứng độc lập.
+Trong các phiên thử, nhóm cũng gặp trường hợp ý kiến phản biện không phù hợp với dữ liệu hoặc khiến kết luận trở nên kém chính xác hơn. Vì vậy, ý kiến phản biện được chuyển lại để agent điều tra xem xét, thay vì tự động thay thế kết luận ban đầu. Việc chạy trong phiên riêng cũng không loại bỏ hoàn toàn ảnh hưởng của nhận định trước, vì agent phản biện vẫn được đọc lập luận đã có.
 
-**Lý do phản biện là bước tùy chọn.** Từ các kết quả trên, có ba lý do:
-- **Lợi ích tập trung ở các thành phần mà agent điều tra chưa quan sát được,** chủ yếu là thành phần không có trace; lợi ích trên các loại lỗi nói chung chưa được xác định.
-- **Agent phản biện cũng có thể sai.** Agent phản biện có lúc bác bỏ cả kết luận đúng hoặc làm một câu trả lời đúng trở thành sai. Chất lượng cuối cùng phụ thuộc vào việc agent điều tra giữ được kết luận đúng.
-- **Phản biện tốn thêm một phiên.** Chi phí mỗi câu hỏi ước tính tăng 1,5–2 lần. Để đánh giá đúng bước phản biện, cần so sánh với cách làm không có bước này ở cùng mức chi phí.
+Phản biện được thiết kế là bước tùy chọn vì cung cấp thêm một lượt kiểm tra đồng thời làm tăng thời gian xử lý và chi phí sử dụng mô hình. Người vận hành có thể bật bước này theo yêu cầu kiểm chứng của cuộc điều tra.
 
-Vì vậy, hiệu quả của phản biện cần được đánh giá trên các câu hỏi chưa được dùng làm căn cứ lựa chọn thiết kế, so sánh giữa có và không có phản biện với cùng một mô hình, và đếm đủ bốn trường hợp: sai thành đúng, đúng thành sai, đúng giữ nguyên, sai giữ nguyên. Phép so sánh này chưa được thực hiện.
+### 3.4.3 Khắc phục sự cố dựa trên kết quả điều tra
 
-### 3.4.3 Chế độ sửa trực tiếp
+Chế độ khắc phục không điều tra lại sự cố từ đầu. Đầu vào của chế độ này là kết quả của chế độ điều tra: các nguyên nhân có thể, mỗi nguyên nhân kèm mức độ tin cậy, cơ chế dẫn tới triệu chứng và bằng chứng, cùng những điểm chưa chắc chắn. Kết quả này cho agent biết cần kiểm tra những thành phần nào và theo thứ tự nào. Agent được cấp một công cụ chạy lệnh Bash trên máy chủ đang chạy hệ thống: agent gửi một lệnh, nhận lại kết quả mà lệnh in ra, và có thể chạy nhiều lệnh liên tiếp. Không có công cụ nào được viết riêng cho chế độ này. Agent thực hiện ba bước:
 
-Trong chế độ này, sự cố đang diễn ra trên hệ thống thật. Agent nhận cảnh báo của người vận hành, ví dụ "người dùng báo hệ thống có vấn đề", cùng một công cụ chạy lệnh Bash trên máy chủ đang chạy hệ thống: agent gửi một lệnh, nhận lại kết quả mà lệnh in ra, và có thể chạy nhiều lệnh liên tiếp. Agent kiểm tra và thay đổi hệ thống trực tiếp như một kỹ sư trực, ví dụ kiểm tra trạng thái container hoặc gửi thử yêu cầu. Không có công cụ nào được viết riêng cho chế độ này. Quy trình ở mục 3.4.1 có thêm bước *Treat* trước bước kết luận: thay đổi hệ thống để loại bỏ nguyên nhân, rồi kiểm tra lại để xác nhận triệu chứng đã hết. Báo cáo cuối cùng gồm nguyên nhân được xác định, các thao tác đã thực hiện, bằng chứng kiểm tra và trạng thái hồi phục quan sát được. Mọi lệnh agent đã chạy đều được ghi lại để người vận hành rà soát lại.
+1. Kiểm tra lại các nguyên nhân trên hệ thống đang chạy, bắt đầu từ nguyên nhân có mức độ tin cậy cao nhất, ví dụ kiểm tra trạng thái container hoặc gửi thử yêu cầu.
+2. Khi một nguyên nhân đã được xác nhận, thay đổi hệ thống để loại bỏ nguyên nhân đó, tương ứng với bước *Treat* của quy trình ở mục 3.4.1.
+3. Kiểm tra lại để xác nhận triệu chứng đã hết.
 
-**Giới hạn.** Chế độ này chưa dùng bộ công cụ phân tích và chưa có bước phản biện, vì dữ liệu giám sát hiện chỉ được chuẩn hóa theo lô, sau khi một phiên thu thập kết thúc; chưa có quy trình chuẩn hóa liên tục cho hệ thống đang chạy.
+**Vòng phản hồi.** Khi kiểm tra trên hệ thống đang chạy, agent có thể không xác nhận được nguyên nhân nào, hoặc phát hiện một nguyên nhân khác với kết quả điều tra. Khi đó, agent không thay đổi hệ thống theo kết quả cũ mà gửi bằng chứng mới, gồm các lệnh đã chạy và kết quả của chúng, về cho agent điều tra. Agent điều tra xem xét lại kết luận cùng với bằng chứng này và trả về kết quả mới, rồi agent khắc phục bắt đầu lại từ bước 1.
 
 ### 3.4.4 Lựa chọn mô hình cho phần suy luận
 
-**Vấn đề.** Với cùng bộ công cụ, các mô hình 4–7 tỉ tham số chạy cục bộ (qwen2.5-7B, qwen3-4B) bộc lộ đồng thời nhiều hạn chế:
-- thiếu kiến thức về JVM, TCP và Linux;
-- diễn giải bảng số liệu thiếu chính xác, chỉ chú ý tới giá trị lớn nhất;
-- quên thông tin trong ngữ cảnh dài, ví dụ câu hỏi ghi năm 2021 nhưng mô hình trả lời năm 2024 hoặc 2025;
-- lặp lại cùng một chuỗi lời gọi công cụ ở mọi câu hỏi đã thử;
-- sai định dạng câu trả lời.
+**Vấn đề.** Phần suy luận đòi hỏi mô hình có đồng thời nhiều năng lực:
+- có kiến thức về hệ thống, như JVM, TCP và Linux;
+- đọc đúng bảng số liệu, không chỉ chú ý tới giá trị lớn nhất;
+- giữ được thông tin trong ngữ cảnh dài;
+- chọn lời gọi công cụ theo từng câu hỏi;
+- trả lời đúng định dạng.
 
-Nếu dùng chương trình để đảm nhận thay các bước điều tra, như luồng cố định ở mục 3.4.1, bằng chứng đưa cho mô hình lại bị thiếu.
+Với cùng bộ công cụ, các mô hình mã nguồn mở nhóm đã thử chạy cục bộ chưa đáp ứng đủ các năng lực này và kém hơn rõ rệt so với các mô hình thương mại như Claude, GPT và Gemini.
 
-**Quyết định.** Nhóm dùng mô hình lớn cho phần suy luận và giao phần tính toán cho công cụ; các thử nghiệm của nhóm dùng Claude Sonnet 5 và Sonnet 5.5 cho agent điều tra. Để quyết định có cần sửa công cụ hay không, nhóm tách sai sót do mô hình khỏi sai sót do công cụ bằng cách dùng nhiều mô hình để trả lời cùng các câu hỏi:
-- **Với các câu mà mọi mô hình đều trả lời sai,** nhóm kiểm tra lại dữ liệu để tìm bằng chứng còn thiếu. Đây là cách nhóm phát hiện điểm mù của các thành phần không có trace (mục 3.3.4).
-- **Với các câu mà một số mô hình trả lời đúng và một số mô hình trả lời sai,** ít nhất một mô hình đã tìm ra đáp án với cùng dữ liệu và công cụ. Nhóm chưa kiểm tra chuỗi bằng chứng trong các lời giải đúng đó, nên đây là các câu cần phân tích thêm trước khi sửa công cụ.
-
-Nhóm chỉ sửa công cụ khi đã chỉ ra được bằng chứng mà công cụ không quan sát được, và không bổ sung chỉ dẫn riêng vào lời nhắc để khắc phục hạn chế của một mô hình cụ thể. Vì kết quả phụ thuộc vào mô hình, mọi phép so sánh giữa các cách làm phải dùng cùng một mô hình; nếu không, không thể tách ảnh hưởng của mô hình khỏi ảnh hưởng của cách làm.
+**Quyết định.** Nhóm dùng mô hình thương mại cho phần suy luận và giao phần tính toán cho công cụ; agent điều tra dùng Claude Sonnet 5 và Sonnet 5.5.
 
 ### 3.4.5 Giảm chi phí token khi gọi nhiều công cụ
 
@@ -530,7 +485,7 @@ Nhóm chỉ sửa công cụ khi đã chỉ ra được bằng chứng mà công
 - **`batch`** chạy tối đa 20 lời gọi công cụ trong một lượt và trả về lần lượt kết quả của từng lời gọi.
 - **`filter`, `head`, `tail`** là các tham số của từng lời gọi công cụ điều tra, kể cả từng lời gọi con trong `batch`, dùng để cắt kết quả theo dòng: giữ các dòng chứa một chuỗi ký tự, hoặc giữ một số dòng đầu hoặc cuối.
 
-Việc gộp nhiều lời gọi công cụ vào một lượt làm giảm số lần mô hình phải đọc lại ngữ cảnh, còn các tham số lọc giúp agent chỉ đưa vào ngữ cảnh phần kết quả cần thiết. Chi phí không giảm theo đúng tỉ lệ với số lượt, vì kết quả gộp của nhiều công cụ khá dài.
+Việc gộp nhiều lời gọi công cụ vào một lượt làm giảm số lần mô hình phải đọc lại ngữ cảnh, còn các tham số lọc giúp agent chỉ đưa vào ngữ cảnh phần kết quả cần thiết.
 
 ## 3.5 Minh họa cách phối hợp công cụ
 
@@ -549,18 +504,13 @@ Mục này trình bày phần điều tra trong luồng ở Hình 3.3 (bước 2
 | | `onset` cho `paymentservice`: kiểm tra thứ tự thời gian | `network in` của `paymentservice` bất thường từ 04:16, cùng phút với `checkoutservice`. Bộ nhớ của `paymentservice` tăng dần từ 04:01 | Thứ tự thời gian không mâu thuẫn với (b). Bộ nhớ tăng từ 15 phút trước khi có triệu chứng và không có bước nhảy lúc 04:16; agent ghi nhận đây là một thay đổi đã có từ trước, chưa có bằng chứng liên quan tới triệu chứng |
 | Conclude | Viết kết luận | | Nguyên nhân nằm ở lời gọi từ `checkoutservice` tới `paymentservice`, bắt đầu lúc 04:16: mạng tới `paymentservice` hoặc chính `paymentservice` bị chậm, khiến `checkoutservice` và `frontend` cũng bị chậm. Bằng chứng: kết quả của `calls`, `exclusive` và `onset`. Điểm chưa chắc chắn: `paymentservice` không ghi span và metric mạng không ghi nhận lỗi, nên dữ liệu chưa phân biệt được nguyên nhân do mạng với nguyên nhân do xử lý; dữ liệu theo phút cũng không cho biết thành phần nào bất thường trước trong phút 04:16 |
 
-
-## 3.6 Đối chiếu yêu cầu với thiết kế
-
-<!-- TODO: viết sau. -->
-
 ---
 
 # CHƯƠNG 4: KẾT QUẢ VÀ HẠN CHẾ
 
 ## 4.1 Môi trường thử nghiệm
 
-Nhóm thử nghiệm agent trong hai loại môi trường. Loại thứ nhất là dữ liệu đã được ghi lại của bộ dữ liệu OpenRCA [1], gồm ba hệ thống Telecom, Bank và Market. Loại thứ hai là ba hệ thống mã nguồn mở do nhóm tự vận hành: Online Boutique [20], Sock Shop [26] và OpenTelemetry Demo [21]. Trên các hệ thống này, nhóm chủ động tạo lỗi khi hệ thống đang chạy, nên biết chính xác thành phần, loại lỗi và thời điểm của từng lỗi; agent điều tra sự cố hoặc trực tiếp khắc phục lỗi trên hệ thống.
+Nhóm thử nghiệm agent trong hai loại môi trường. Loại thứ nhất là dữ liệu đã được ghi lại của bộ dữ liệu OpenRCA, gồm ba hệ thống Telecom, Bank và Market. Loại thứ hai là ba hệ thống mã nguồn mở do nhóm tự vận hành: Online Boutique, Sock Shop và OpenTelemetry Demo. Trên các hệ thống này, nhóm chủ động tạo lỗi khi hệ thống đang chạy, nên biết chính xác thành phần, loại lỗi và thời điểm của từng lỗi; agent điều tra sự cố, rồi dựa trên kết quả điều tra để khắc phục lỗi trên hệ thống.
 
 ## 4.2 Những điểm đã khắc phục
 
@@ -578,60 +528,4 @@ Nhóm thử nghiệm agent trong hai loại môi trường. Loại thứ nhất 
 
 **Thành phần không có trace ở đầu và ở giữa đường đi vẫn khó quan sát.** Với thành phần nằm ở đầu đường đi của yêu cầu, như máy chủ web, lưu lượng tính từ log truy cập đã cho tín hiệu khi thành phần ngừng phục vụ, nhưng tín hiệu này mới được kiểm tra trên ít trường hợp. Thành phần nằm ở giữa đường đi, khiến trace bị tách thành hai phần rời nhau, chưa được xử lý (mục 3.3.4).
 
-**Phạm vi sử dụng và cách đánh giá còn hạn chế.** Chế độ sửa trực tiếp mới chỉ dùng lệnh Bash, chưa dùng bộ công cụ phân tích và chưa có bước phản biện, vì dữ liệu giám sát chưa được chuẩn hóa liên tục cho hệ thống đang chạy (mục 3.4.3). Về đánh giá, các câu hỏi của Bank đều đã được dùng trong quá trình thiết kế, còn số câu hỏi đã chạy trên hệ thống mới còn ít. Cách chấm của OpenRCA chỉ xét đáp án cuối cùng, nên một câu trả lời có thể đúng nhãn nhưng sai lập luận, và ngược lại.
-
----
-
-# TÀI LIỆU THAM KHẢO
-
-[1] J. Xu, Q. Zhang, Z. Zhong, S. He, C. Zhang, Q. Lin, D. Pei, P. He, D. Zhang, and Q. Zhang, "OpenRCA: Can large language models locate the root cause of software failures?," in *Proc. Int. Conf. Learning Representations (ICLR)*, 2025.
-
-[2] Y. Chen, H. Xie, M. Ma, Y. Kang, X. Gao, L. Shi, Y. Cao, X. Gao, H. Fan, M. Wen, J. Zeng, S. Ghosh, X. Zhang, C. Zhang, Q. Lin, S. Rajmohan, D. Zhang, and T. Xu, "Automatic root cause analysis via large language models for cloud incidents," in *Proc. 19th European Conf. Computer Systems (EuroSys)*, 2024, pp. 674–688.
-
-[3] Meta Engineering, "Leveraging AI for efficient incident response," *Engineering at Meta*, Jun. 2024. [Online]. Available: https://engineering.fb.com/2024/06/24/data-infrastructure/leveraging-ai-for-efficient-incident-response/
-
-[4] Prometheus Authors, "Prometheus: Monitoring system and time series database." [Online]. Available: https://prometheus.io
-
-[5] Grafana Labs, "Grafana: The open observability platform." [Online]. Available: https://grafana.com
-
-[6] Elastic, "The Elastic Stack (Elasticsearch, Logstash, Kibana)." [Online]. Available: https://www.elastic.co/elastic-stack
-
-[7] Grafana Labs, "Grafana Loki: Log aggregation system." [Online]. Available: https://grafana.com/oss/loki/
-
-[8] B. Beyer, C. Jones, J. Petoff, and N. R. Murphy, Eds., *Site Reliability Engineering: How Google Runs Production Systems*. O'Reilly Media, 2016, ch. "Effective Troubleshooting."
-
-[9] T. Wilkie, "The RED method: How to instrument your services," Grafana Labs, 2018. [Online]. Available: https://grafana.com/blog/2018/08/02/the-red-method-how-to-instrument-your-services/
-
-[10] B. Gregg, "The USE method." [Online]. Available: https://www.brendangregg.com/usemethod.html
-
-[11] L. Pham, H. Ha, and H. Zhang, "BARO: Robust root cause analysis for microservices via multivariate Bayesian online change point detection," in *Proc. ACM Int. Conf. Foundations of Software Engineering (FSE)*, 2024.
-
-[12] R. P. Adams and D. J. C. MacKay, "Bayesian online changepoint detection," arXiv:0710.3742, 2007.
-
-[13] Z. Li et al., "Practical root cause localization for microservice systems via trace analysis," in *Proc. IEEE/ACM Int. Symp. Quality of Service (IWQoS)*, 2021.
-
-[14] G. Yu et al., "MicroRank: End-to-end latency issue localization with extended spectrum analysis in microservice environments," in *Proc. The Web Conference (WWW)*, 2021.
-
-[15] Z. Zhang et al., "CRISP: Critical path analysis of large-scale microservice architectures," in *Proc. USENIX Annual Technical Conference (ATC)*, 2022.
-
-[16] L. Pham et al., "RCAEval: A benchmark for root cause analysis of microservice systems with telemetry data," arXiv:2412.17015, 2024.
-
-[17] S. Yao et al., "ReAct: Synergizing reasoning and acting in language models," in *Proc. Int. Conf. Learning Representations (ICLR)*, 2023.
-
-[18] Y. Chen et al., "AIOpsLab: A holistic framework to evaluate AI agents for enabling autonomous clouds," arXiv:2501.06706, 2025.
-
-[19] "SREGym," arXiv:2605.07161.
-
-[20] Google Cloud Platform, "Online Boutique (microservices-demo)." [Online]. Available: https://github.com/GoogleCloudPlatform/microservices-demo
-
-[21] OpenTelemetry, "OpenTelemetry Demo." [Online]. Available: https://opentelemetry.io/docs/demo/
-
-[22] L. Pham, H. Ha, X. Zhang, and H. Zhang, "TORAI: Multi-source root cause analysis for blind spots in microservice service call graph," *Proc. ACM on Software Engineering*, vol. 3, no. FSE, 2026. arXiv:2604.13522.
-
-[23] OpenTelemetry, "OpenTelemetry Collector." [Online]. Available: https://opentelemetry.io/docs/collector/
-
-[24] T. Kim, W. Park, H. Yun, and K. Lee, "Why do AI agents systematically fail at cloud root cause analysis?," arXiv:2602.09937, 2026.
-
-[25] A. Fang et al., "OpenRCA 2.0: From outcome labels to causal process supervision," arXiv:2606.27154, 2026.
-
-[26] Weaveworks, "Sock Shop: A microservice demo application." [Online]. Available: https://github.com/microservices-demo/microservices-demo
+**Phạm vi sử dụng và cách đánh giá còn hạn chế.** Chế độ khắc phục phụ thuộc vào kết quả điều tra: khi nguyên nhân không được xác nhận trên hệ thống, sự cố chỉ được khắc phục sau khi agent điều tra lại với bằng chứng mới, nên thời gian khắc phục kéo dài thêm. Về đánh giá, các câu hỏi của Bank đều đã được dùng trong quá trình thiết kế, còn số câu hỏi đã chạy trên hệ thống mới còn ít. Cách chấm của OpenRCA chỉ xét đáp án cuối cùng, nên một câu trả lời có thể đúng nhãn nhưng sai lập luận, và ngược lại.
